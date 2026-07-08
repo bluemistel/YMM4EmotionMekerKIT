@@ -16,6 +16,41 @@ function isDev() {
   return !app.isPackaged;
 }
 
+// --- サンドボックス子プロセス起動失敗への自動フォールバック --------------------
+// 一部環境（OS/セキュリティ製品がサンドボックス化された子プロセスの生成を制限
+// している場合）では、GPU・レンダラーが ACCESS_DENIED (0xC0000022) で起動できず、
+// Chromium が「GPU process isn't usable」の FATAL でアプリごと落ちる／
+// ウィンドウが一切表示されない。この環境では no-sandbox のみ起動可能
+// （in-process-gpu や disable-gpu-sandbox ではレンダラーが起動せず不可）。
+// 本アプリはローカルコンテンツ（127.0.0.1）のみを表示し contextIsolation 有効
+// のため、フォールバック時に限りサンドボックスを無効化する。
+// 一度失敗を検知したらマーカーファイルを残し、以後の起動では最初から適用する。
+const gpuFallbackMarker = path.join(app.getPath("userData"), "gpu-fallback");
+
+if (fs.existsSync(gpuFallbackMarker)) {
+  app.commandLine.appendSwitch("no-sandbox");
+}
+
+let gpuRelaunching = false;
+app.on("child-process-gone", (_event, details) => {
+  if (details.type !== "GPU") return;
+  if (details.reason === "clean-exit") return;
+  if (fs.existsSync(gpuFallbackMarker)) return; // 既にフォールバック済みなら何もしない
+  try {
+    // FATAL でプロセスが落ちる前に同期書き込みで確実に残す。
+    fs.writeFileSync(gpuFallbackMarker, new Date().toISOString());
+  } catch (e) {
+    console.error("Failed to write gpu-fallback marker:", e.message);
+  }
+  if (!gpuRelaunching) {
+    gpuRelaunching = true;
+    console.error("GPU process crashed. Relaunching with no-sandbox fallback...");
+    app.relaunch();
+    app.exit(0);
+  }
+});
+// -----------------------------------------------------------------------------
+
 function getResourcePath(...segments) {
   if (isDev()) {
     return path.join(__dirname, "..", ...segments);
