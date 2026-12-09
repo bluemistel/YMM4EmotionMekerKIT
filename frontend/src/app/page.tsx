@@ -32,6 +32,7 @@ interface CharacterConfig {
   compound_max_score: number;
   emotion_parts: Record<string, Record<string, string>>;
   gradient_presets: Record<string, string>;
+  default_presets_extra?: string[];
   persona_valence?: number;
   persona_arousal?: number;
   persona_strength?: number;
@@ -188,6 +189,7 @@ export default function Home() {
         compound_max_score: (c.compound_max_score as number) ?? 0.65,
         emotion_parts: (c.emotion_parts as Record<string, Record<string, string>>) || {},
         gradient_presets: (c.gradient_presets as Record<string, string>) || {},
+        default_presets_extra: (c.default_presets_extra as string[]) || [],
         persona_valence: (c.persona_valence as number) ?? 0,
         persona_arousal: (c.persona_arousal as number) ?? 0,
         persona_strength: (c.persona_strength as number) ?? 0,

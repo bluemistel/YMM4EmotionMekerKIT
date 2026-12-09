@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from __future__ import annotations
 
+import hashlib
+
 from .config import CharacterConfig
 from .emotion.base import EmotionResult
 from .preset_loader import PresetCollection
@@ -26,10 +28,11 @@ class ExpressionMapper:
         self.strong_min = strong_min
 
     def resolve_slot(
-        self, emotion: EmotionResult, threshold: float = 0.3
+        self, emotion: EmotionResult, threshold: float = 0.3, seed: str | None = None
     ) -> tuple[str, str]:
         """Returns (slot_key, preset_name) using the same branch order as
-        map_emotion. slot_key vocabulary:
+        map_emotion. `seed` は「通常」の追加パターンから選ぶときの台詞ごとの種
+        （同じ台詞なら常に同じプリセットになる）。slot_key vocabulary:
           - "default"
           - "compound3:<e1+e2+e3>"
           - "compound2:<e1+e2>"
@@ -37,7 +40,7 @@ class ExpressionMapper:
         """
         active = emotion.above_threshold(threshold)
         if not active:
-            return ("default", self._default_preset())
+            return ("default", self._default_preset(seed))
 
         ranked = sorted(active.items(), key=lambda x: x[1], reverse=True)
         top_score = ranked[0][1]
@@ -78,7 +81,7 @@ class ExpressionMapper:
             return (slot_key, preset_name)
 
         # 4. Default
-        return ("default", self._default_preset())
+        return ("default", self._default_preset(seed))
 
     def detect_slot(self, emotion: EmotionResult, threshold: float = 0.3) -> dict:
         """スコア＋しきい値から「該当する感情の組み合わせ/単独の強弱」を返す（表示ガイド用）。
@@ -109,18 +112,33 @@ class ExpressionMapper:
             tier = "mid"
         return {"kind": "single", "emotions": [emo], "tier": tier}
 
-    def map_emotion(self, emotion: EmotionResult, threshold: float = 0.3) -> str:
-        return self.resolve_slot(emotion, threshold)[1]
+    def map_emotion(self, emotion: EmotionResult, threshold: float = 0.3, seed: str | None = None) -> str:
+        return self.resolve_slot(emotion, threshold, seed)[1]
 
-    def _default_preset(self) -> str:
+    def default_pool(self) -> list[str]:
+        """「通常」の候補（重複可＝重み）。通常プリセット＋追加パターンのうち実在するもの。"""
+        pool: list[str] = []
         default = self.char_config.default_preset
         if default and default in self.presets.presets:
-            return default
+            pool.append(default)
+        pool.extend(p for p in self.char_config.default_presets_extra if p and p in self.presets.presets)
+        return pool
+
+    def _default_preset(self, seed: str | None = None) -> str:
+        pool = self.default_pool()
+        if pool:
+            if seed is None or len(pool) == 1:
+                return pool[0]
+            # 台詞ごとに決定的な疑似乱数で選ぶ（解析表示・プレビュー・書き出しで一致させる）。
+            h = int(hashlib.sha1(seed.encode("utf-8")).hexdigest(), 16)
+            return pool[h % len(pool)]
         names = self.presets.get_preset_names()
         return names[0] if names else ""
 
-    def resolve_parts(self, emotion: EmotionResult, threshold: float = 0.3) -> dict[str, str | None]:
-        preset_name = self.map_emotion(emotion, threshold)
+    def resolve_parts(
+        self, emotion: EmotionResult, threshold: float = 0.3, seed: str | None = None
+    ) -> dict[str, str | None]:
+        preset_name = self.map_emotion(emotion, threshold, seed)
         parts = self.presets.resolve_face_params(preset_name)
 
         active = emotion.above_threshold(threshold)

@@ -1,12 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
   <!--
-    YMM4 ツールプラグイン版 EmotionMaker KIT（試作）。
-    既存の Next.js UI を WebView2 で表示し、Python バックエンドを子プロセスで起動する。
+    YMM4 ツールプラグイン版 EmotionMaker KIT。
+    既存の Next.js UI を WebView2 で表示し、分析バックエンドを子プロセスで起動する。
+    配布版はインストール済みのアプリ版のバックエンドを使う（KitSettings 参照）。
 
     ビルド:  dotnet build -p:Ymm4Directory="C:\path\to\YukkuriMovieMaker_v4_Lite"
     配置も:  dotnet build -p:Ymm4Directory=... -p:DeployToYmm4=true   （YMM4 終了中に実行）
     Ymm4Directory は環境変数 YMM4_DIR でも指定できる。
+    配布パッケージ: npm run build:plugin（scripts/build-plugin.js。リポジトリ位置は埋め込まない）
   -->
   <PropertyGroup>
     <TargetFramework>net11.0-windows</TargetFramework>
@@ -15,10 +17,12 @@
     <Nullable>enable</Nullable>
     <AssemblyName>YMM4EmotionMakerKIT.Plugin</AssemblyName>
     <RootNamespace>Ymm4EmotionMakerKit.Plugin</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>1.1.0</Version>
     <Ymm4Directory Condition="'$(Ymm4Directory)' == ''">$(YMM4_DIR)</Ymm4Directory>
-    <!-- 開発用: ビルドしたリポジトリの場所を DLL に埋め込み、設定が空のときの既定に使う。 -->
-    <KitRepoRoot Condition="'$(KitRepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..'))</KitRepoRoot>
+    <!-- 開発用: ビルドしたリポジトリの場所を DLL に埋め込み、設定が空のときの既定に使う。
+         配布ビルドは -p:EmbedRepoRoot=false で埋め込まない（ビルド環境のパスを配布物に含めない）。 -->
+    <EmbedRepoRoot Condition="'$(EmbedRepoRoot)' == ''">true</EmbedRepoRoot>
+    <KitRepoRoot Condition="'$(KitRepoRoot)' == '' And '$(EmbedRepoRoot)' == 'true'">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..'))</KitRepoRoot>
     <PluginDeployDir>$(Ymm4Directory)\user\plugin\YMM4EmotionMakerKIT</PluginDeployDir>
   </PropertyGroup>
 
@@ -27,7 +31,7 @@
            Text="YMM4 のフォルダを -p:Ymm4Directory=... または環境変数 YMM4_DIR で指定してください（YukkuriMovieMaker.Plugin.dll があるフォルダ）。" />
   </Target>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(KitRepoRoot)' != ''">
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>KitRepoRoot</_Parameter1>
       <_Parameter2>$(KitRepoRoot)</_Parameter2>

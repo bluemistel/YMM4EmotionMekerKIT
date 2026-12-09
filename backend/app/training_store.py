@@ -55,11 +55,14 @@ def load_labels() -> list[dict]:
                 continue
             # 旧ラベル（YMM4 タグ入り）も正規化し、学習と推論の featurization を揃える。
             text = normalize_serif(rec.get("text") or "")
-            emotion = rec.get("emotion")
-            if not text or emotion not in EMOTION_LABELS:
+            if not text:
+                continue
+            key = (text, rec.get("character") or "")
+            if rec.get("emotion") not in EMOTION_LABELS:
+                # 取消レコード（emotion=None）: それ以前のラベルを消す。
+                by_key.pop(key, None)
                 continue
             rec["text"] = text
-            key = (text, rec.get("character") or "")
             by_key[key] = rec  # 後勝ち（追記順＝新しい順で上書き）
     return list(by_key.values())
 
@@ -91,6 +94,17 @@ def append_labels(records: list[dict], source_project: str | None = None) -> int
             if rec["emotion"] is not None:
                 written += 1
     return written
+
+
+def find_label(text: str, character: str | None = None) -> str | None:
+    """指定の台詞（キャラ）に保存済みの最新ラベル（感情キー）を返す。無ければ None。"""
+    key = (normalize_serif(text or ""), character or "")
+    if not key[0]:
+        return None
+    for rec in load_labels():
+        if (rec.get("text"), rec.get("character") or "") == key:
+            return rec.get("emotion")
+    return None
 
 
 def label_counts() -> dict[str, int]:

@@ -1,8 +1,8 @@
 "use client";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState } from "react";
-import { AnalysisItem } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { AnalysisItem, isYmm4Plugin, ymm4ApplySelection } from "@/lib/api";
 import { frameToTime } from "@/lib/utils";
 
 const EMOTION_BADGE_CLASS: Record<string, string> = {
@@ -62,6 +62,22 @@ export default function DialogueList({
   selectedVoiceIndex,
 }: Props) {
   const [filter, setFilter] = useState("");
+  // 複数選択（Ctrl=追加/解除、Shift=範囲）。selectedVoiceIndex は「主選択」（詳細表示の対象）。
+  const [multi, setMulti] = useState<number[]>([]);
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const [inPlugin, setInPlugin] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendMsg, setSendMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => setInPlugin(isYmm4Plugin()), []);
+  // 外部（タイムライン等）から主選択が変わったら、複数選択をその 1 件に合わせる。
+  useEffect(() => {
+    if (selectedVoiceIndex == null) {
+      setMulti([]);
+      return;
+    }
+    setMulti((prev) => (prev.includes(selectedVoiceIndex) ? prev : [selectedVoiceIndex]));
+  }, [selectedVoiceIndex]);
 
   const items = analysisResults
     ? Object.entries(analysisResults)
@@ -85,6 +101,61 @@ export default function DialogueList({
     selectedItem?.group_id !== undefined && selectedItem?.group_id !== null
       ? selectedItem.group_id
       : null;
+
+  const selection = multi.length ? multi : selectedVoiceIndex != null ? [selectedVoiceIndex] : [];
+  const selectionSet = new Set(selection);
+
+  function handleRowClick(e: React.MouseEvent, idx: number) {
+    const ids = filtered.map((it) => it.voiceIndex);
+    if (e.shiftKey) {
+      const from = anchor ?? selectedVoiceIndex ?? idx;
+      const a = ids.indexOf(from);
+      const b = ids.indexOf(idx);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        setMulti(ids.slice(lo, hi + 1));
+      } else {
+        setMulti([idx]);
+      }
+    } else if (e.ctrlKey || e.metaKey) {
+      if (selection.includes(idx)) {
+        const next = selection.filter((x) => x !== idx);
+        if (next.length === 0) return; // 最後の 1 件は外さない
+        setMulti(next);
+        setAnchor(idx);
+        setSendMsg(null);
+        onSelectVoice?.(next[next.length - 1]);
+        return;
+      }
+      setMulti([...selection, idx]);
+      setAnchor(idx);
+    } else {
+      setMulti([idx]);
+      setAnchor(idx);
+    }
+    setSendMsg(null);
+    onSelectVoice?.(idx);
+  }
+
+  async function sendSelection() {
+    const indices = items.filter((it) => selectionSet.has(it.voiceIndex)).map((it) => it.voiceIndex);
+    if (indices.length === 0) return;
+    setSending(true);
+    setSendMsg(null);
+    try {
+      const r = await ymm4ApplySelection(indices);
+      if (r.face_items_count === 0) {
+        setSendMsg({ ok: false, text: "送れる表情がありません（キャラクター未設定、または未分析の台詞です）。" });
+      } else {
+        const fail = r.failures.length ? `／追加できなかったもの ${r.failures.length} 件: ${r.failures[0]}` : "";
+        setSendMsg({ ok: r.failures.length === 0, text: `選択した ${indices.length} 台詞の表情を YMM4 に送りました（追加 ${r.added} 件）${fail}` });
+      }
+    } catch (err) {
+      setSendMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSending(false);
+    }
+  }
 
   let lastGroupId: number | null | undefined = undefined;
 
@@ -111,6 +182,9 @@ export default function DialogueList({
           {items.length > 0 && (
             <span style={{ fontSize: "0.72rem", color: "var(--text-faint)" }}>
               {items.length} 件 (表示 {filtered.length})
+              {selection.length > 1 && (
+                <span style={{ color: "var(--accent)", fontWeight: 600, marginLeft: "6px" }}>{selection.length} 件選択中</span>
+              )}
             </span>
           )}
           {analyzing && (
@@ -172,16 +246,23 @@ export default function DialogueList({
               ? GROUP_COLORS[item.group_id % GROUP_COLORS.length]
               : "transparent";
 
-          const isSelected = selectedVoiceIndex === item.voiceIndex;
+          const isPrimary = selectedVoiceIndex === item.voiceIndex;
+          const isSelected = isPrimary || selectionSet.has(item.voiceIndex);
+          // YMM4 プラグイン版のみ: 主選択の行に「タイムラインへ送る」アイコンを重ねて表示。
+          const showSend = inPlugin && isPrimary;
 
           return (
             <div key={item.voiceIndex}>
               {showGroupDivider && <div className="group-divider" />}
               <div
-                onClick={() => onSelectVoice?.(item.voiceIndex)}
+                onClick={(e) => handleRowClick(e, item.voiceIndex)}
+                onMouseDown={(e) => {
+                  if (e.shiftKey) e.preventDefault(); // Shift 範囲選択で文字が選択されないように
+                }}
                 className="flex items-center gap-3 cursor-pointer transition-all duration-100"
                 style={{
-                  padding: "7px 11px",
+                  position: "relative",
+                  padding: showSend ? "7px 44px 7px 11px" : "7px 11px",
                   borderRadius: "7px",
                   fontSize: "0.85rem",
                   borderLeft: `3px solid ${groupColor}`,
@@ -244,6 +325,35 @@ export default function DialogueList({
                     </span>
                   )}
                 </div>
+                {showSend && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void sendSelection();
+                    }}
+                    disabled={sending || analyzing}
+                    title={`選択中の ${selection.length} 台詞の表情を YMM4 のタイムラインに送る（Ctrl・Shift+クリックで複数選択）`}
+                    className="flex items-center justify-center animate-fadeIn"
+                    style={{
+                      position: "absolute", right: "8px", top: "50%", transform: "translateY(-50%)",
+                      height: "26px", minWidth: "26px", padding: selection.length > 1 ? "0 7px" : 0, gap: "3px",
+                      borderRadius: "13px", border: "none", cursor: sending ? "wait" : "pointer",
+                      background: "var(--accent)", color: "#fff", boxShadow: "0 2px 8px #1f8a8240",
+                      opacity: sending ? 0.6 : 1, fontSize: "0.7rem", fontWeight: 700,
+                    }}
+                  >
+                    {sending ? (
+                      <span className="spinner" />
+                    ) : (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M4 12h12M12 6l6 6-6 6" />
+                        <path d="M20 4v16" />
+                      </svg>
+                    )}
+                    {selection.length > 1 && !sending && <span>{selection.length}</span>}
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -254,6 +364,14 @@ export default function DialogueList({
           </div>
         )}
       </div>
+      {sendMsg && (
+        <p
+          className="animate-fadeIn"
+          style={{ marginTop: "8px", fontSize: "0.76rem", color: sendMsg.ok ? "var(--text-secondary)" : "var(--em-anger)" }}
+        >
+          {sendMsg.text}
+        </p>
+      )}
     </div>
   );
 }

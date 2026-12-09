@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .ymmp_parser import VoiceItem
 
@@ -15,6 +15,8 @@ class FacePlacement:
     preset_name: str
     parts: dict[str, str | None]
     source_serifs: list[str]
+    # この表情アイテムがカバーする台詞の voice index（選択台詞だけを送る機能で使う）。
+    voice_indices: list[int] = field(default_factory=list)
 
 
 def _covering_end(frame: int, intervals: list[tuple[int, int]] | None) -> int | None:
@@ -117,11 +119,13 @@ def compute_face_placements(
                 # 終了し、以降は別アイテム扱い（cap〜次の自キャラ台詞は表情アイテムなし）。
                 pending.length = clamped_len(pending.frame, cap)
                 pending.source_serifs.append(voice.serif)
+                pending.voice_indices.append(voice.index)
                 placements.append(pending)
                 pending = None
             else:
                 pending.length = clamped_len(pending.frame, voice.frame + voice.length)
                 pending.source_serifs.append(voice.serif)
+                pending.voice_indices.append(voice.index)
             continue
 
         result = emotion_results.get(voice.index)
@@ -144,6 +148,7 @@ def compute_face_placements(
             # Same expression: extend pending to cover this voice item
             pending.length = clamped_len(pending.frame, voice.frame + voice.length)
             pending.source_serifs.append(voice.serif)
+            pending.voice_indices.append(voice.index)
         else:
             if pending is not None:
                 pending.length = extend_end(pending, voice.frame) - pending.frame
@@ -157,6 +162,7 @@ def compute_face_placements(
                 preset_name=preset_name,
                 parts=parts,
                 source_serifs=[voice.serif],
+                voice_indices=[voice.index],
             )
 
     if pending is not None:

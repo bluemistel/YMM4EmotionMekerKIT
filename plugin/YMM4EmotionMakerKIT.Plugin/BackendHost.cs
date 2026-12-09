@@ -98,8 +98,10 @@ internal static class BackendHost
             };
         }
         throw new InvalidOperationException(
-            "バックエンドの場所が設定されていません。\n" +
-            $"{KitSettings.SettingsPath} の BackendExe（ymm4-backend.exe）または BackendDir（backend フォルダ）を設定してください。");
+            "分析エンジンが見つかりません。\n" +
+            "プラグイン版は、アプリ版「YMM4 EmotionMaker KIT」（v1.1.0 以上）の分析エンジンを使います。アプリ版をインストールしてください。\n\n" +
+            "アプリ版を自動検出できない場所にインストールしている場合は、" +
+            $"{KitSettings.SettingsPath} の BackendExe に <インストール先>\\resources\\backend-dist\\ymm4-backend.exe を指定してください。");
     }
 
     public static void Stop()

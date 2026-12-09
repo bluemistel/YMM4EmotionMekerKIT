@@ -980,6 +980,15 @@ export default function SettingsModal({ exePath, onExePathChange }: Props) {
 
                   <h3 style={h3}>更新内容</h3>
                   <div className="mb-6" style={{ fontSize: "0.8rem", color: "var(--text-muted)", lineHeight: 1.8 }}>
+                    <p className="mono-text" style={{ color: "var(--text-secondary)", fontWeight: 600, marginBottom: "4px" }}>v1.1.0</p>
+                    <ul className="list-none space-y-1.5 mb-4" style={{ paddingLeft: 0 }}>
+                      <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>YMM4 プラグイン版を追加</strong>：YMM4 の「ツール」メニューから起動。編集中のタイムラインを直接読み込み、表情アイテムを直接反映（Ctrl+Z で元に戻せる）。選んだ台詞（Ctrl/Shift で複数選択）の表情だけを送ることも可能。分析エンジン・設定・学習データはアプリ版と共通</li>
+                      <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>LLM 使用モデルの自動選択</strong>：既定を「自動」に変更し、各社の最新の軽量モデルへ自動で追従。「モデル一覧を取得」で一覧から固定選択も可能</li>
+                      <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>グループ再評価</strong>：手動で確定した感情ラベルを前後の文脈の手がかりにして、選択中の台詞のグループだけを再分析（全体の再分析でも手動確定した感情を反映）</li>
+                      <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>選択台詞のラベリング</strong>：分析結果の「該当する感情」の右の「この台詞をラベリング」で、表示中の感情のまま個人学習データに追加（再学習もその場で可能）</li>
+                      <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>「通常」の複数パターン</strong>：感情マッピングの「通常」にプリセットを追加すると、「通常」の台詞にランダムで割り当て（重複登録で出やすさを調整）</li>
+                      <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>不具合修正</strong>：配布版が起動直後に終了する不具合と、一部環境で画面が表示されない問題を修正</li>
+                    </ul>
                     <p className="mono-text" style={{ color: "var(--text-secondary)", fontWeight: 600, marginBottom: "4px" }}>v1.0.11</p>
                     <ul className="list-none space-y-1.5 mb-4" style={{ paddingLeft: 0 }}>
                       <li><Dot /><strong style={{ color: "var(--text-secondary)" }}>改修</strong>：LLM での感情分析を文脈単位で行うように改修</li>

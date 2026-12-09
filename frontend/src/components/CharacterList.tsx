@@ -15,6 +15,7 @@ interface CharacterConfig {
   compound_max_score: number;
   emotion_parts: Record<string, Record<string, string>>;
   gradient_presets: Record<string, string>;
+  default_presets_extra?: string[];
   preset_names?: string[];
   available_files?: Record<string, string[]>;
 }
@@ -85,6 +86,7 @@ export default function CharacterList({
           compound_max_score: (c.compound_max_score as number) ?? 0.65,
           emotion_parts: (c.emotion_parts as Record<string, Record<string, string>>) || {},
           gradient_presets: (c.gradient_presets as Record<string, string>) || {},
+          default_presets_extra: (c.default_presets_extra as string[]) || [],
           preset_names: presetNames,
           available_files: availableFiles,
         };

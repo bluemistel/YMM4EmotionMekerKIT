@@ -9,6 +9,7 @@ using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using YukkuriMovieMaker.Plugin;
+using YukkuriMovieMaker.Plugin.Update;
 
 namespace Ymm4EmotionMakerKit.Plugin;
 
@@ -19,6 +20,14 @@ public sealed class KitPlugin : IToolPlugin
     public Type ViewModelType => typeof(KitViewModel);
     public Type ViewType => typeof(KitView);
     public bool AllowMultipleInstances => false;
+
+    // プラグインポータルの更新チェック。GitHub Releases の最新タグ（v1.1.0 等）と、
+    // csproj の <Version> を比較する。アプリ版と同じリポジトリ・同じバージョン番号で運用する。
+    // IPlugin.Updater は YMM4 側で Beta API 扱い（CS0618）のため警告を抑制する。
+#pragma warning disable CS0618
+    public IPluginUpdater? Updater { get; } =
+        new GitHubReleasesPluginUpdater<KitPlugin>("bluemistel", "YMM4EmotionMekerKIT");
+#pragma warning restore CS0618
 }
 
 /// <summary>YMM4 が開いているタイムライン情報を受け取る（ITimelineToolViewModel）。</summary>
@@ -67,11 +76,12 @@ public sealed class KitView : UserControl
     {
         try
         {
-            _settings = KitSettings.Load().WithDevFallbacks();
+            _settings = KitSettings.Load().Resolve();
             var frontendDir = _settings.FrontendDir;
             if (string.IsNullOrWhiteSpace(frontendDir) || !File.Exists(Path.Combine(frontendDir, "index.html")))
                 throw new InvalidOperationException(
-                    $"UI フォルダ（frontend/out）が見つかりません。\n{KitSettings.SettingsPath} の FrontendDir を設定してください。");
+                    "画面ファイル（frontend フォルダ）が見つかりません。プラグインを入れ直してください。\n" +
+                    $"（開発時は {KitSettings.SettingsPath} の FrontendDir で frontend/out を指定できます）");
 
             int port = _port = await BackendHost.EnsureStartedAsync(_settings);
 
@@ -145,6 +155,7 @@ public sealed class KitView : UserControl
             // YMM4 プラグイン専用: 開いているタイムラインの読み込み／表情の直接反映。
             ymm4LoadLive: () => call("ymm4LoadLive"),
             ymm4Apply: () => call("ymm4Apply"),
+            ymm4ApplySelection: (indices) => call("ymm4ApplySelection", indices),
             // WebView2 ではドロップしたファイルの絶対パスを同期取得できない（試作では未対応）。
             getPathForFile: () => "",
           };
@@ -173,6 +184,9 @@ public sealed class KitView : UserControl
                 "getAppVersion" => PluginVersion(),
                 "ymm4LoadLive" => LiveTimeline.ExportProject(TimelineInfo),
                 "ymm4Apply" => await LiveTimeline.ApplyFaceItemsAsync(TimelineInfo, _port),
+                "ymm4ApplySelection" => await LiveTimeline.ApplyFaceItemsAsync(TimelineInfo, _port,
+                    (args.Count > 0 ? args[0] as JsonArray : null)?.Select(n => n!.GetValue<int>()).ToList()
+                    ?? throw new InvalidOperationException("送る台詞が指定されていません。")),
                 _ => throw new InvalidOperationException($"Unknown method: {method}"),
             };
             Reply(new JsonObject { ["id"] = id, ["result"] = result as JsonNode ?? JsonValue.Create(result) });

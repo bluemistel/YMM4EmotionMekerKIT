@@ -15,6 +15,7 @@ interface CharacterConfig {
   compound_max_score: number;
   emotion_parts: Record<string, Record<string, string>>;
   gradient_presets: Record<string, string>;
+  default_presets_extra?: string[];
   persona_valence?: number;
   persona_arousal?: number;
   persona_strength?: number;

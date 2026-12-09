@@ -683,6 +683,7 @@ def generate_template():
                 tmpl_char.compound_max_score = saved_char.compound_max_score
                 tmpl_char.emotion_parts = saved_char.emotion_parts
                 tmpl_char.gradient_presets = saved_char.gradient_presets
+                tmpl_char.default_presets_extra = saved_char.default_presets_extra
                 tmpl_char.layer_offset = saved_char.layer_offset
                 # キャラ性格マップ(#4)もアプリ共通設定として復元。
                 tmpl_char.persona_valence = saved_char.persona_valence
@@ -713,6 +714,8 @@ def update_character_config(req: UpdateCharacterConfigRequest):
     # 場合は既存値を保持して PSD 判定が消えないようにする。
     _tt = char_data.get("tachie_type", _prev.tachie_type if _prev else "png")
     _pp = char_data.get("psd_path", _prev.psd_path if _prev else "")
+    # 「通常」の追加パターンは感情マッピング画面からのみ送られる。省略時は既存値を保持。
+    _dx = char_data.get("default_presets_extra", _prev.default_presets_extra if _prev else [])
     config.characters[req.character_name] = CharacterConfig(
         preset_ini=char_data.get("preset_ini", ""),
         tachie_dir=char_data.get("tachie_dir", ""),
@@ -726,6 +729,7 @@ def update_character_config(req: UpdateCharacterConfigRequest):
         compound_max_score=char_data.get("compound_max_score", 0.65),
         emotion_parts=char_data.get("emotion_parts", {}),
         gradient_presets=char_data.get("gradient_presets", {}),
+        default_presets_extra=[p for p in (_dx or []) if isinstance(p, str)],
         persona_valence=_pv,
         persona_arousal=_pa,
         persona_strength=_ps,
@@ -1030,6 +1034,18 @@ def get_training_labels():
     }
 
 
+class TrainingLabelLookupRequest(BaseModel):
+    text: str
+    character: str | None = None
+
+
+@app.post("/api/training/label/lookup")
+def lookup_training_label(req: TrainingLabelLookupRequest):
+    """1 台詞の保存済みラベルを返す（分析画面の「学習ラベル」表示用）。"""
+    from . import training_store
+    return {"emotion": training_store.find_label(req.text, req.character)}
+
+
 @app.post("/api/training/labels")
 def add_training_labels(req: TrainingLabelsRequest):
     from . import training_store
@@ -1173,10 +1189,10 @@ def _perform_analysis(
     （＝コストのかかる箇所）は対象台詞だけに絞る。無効感情の自動判定は全体分析でしか
     行わず（部分結果で全体設定を上書きしない）、既存の無効集合をそのまま適用する。
 
-    `anchor_overrides`（グループ再評価専用）が True のとき、手動で感情ラベルを確定した
-    台詞（override.emotion_labels）は、モデル出力の代わりにしきい値ベースの疑似スコアで
-    確定表示する。加えて LLM 経路ではその確定感情をプロンプトのアンカーヒントとして渡し、
-    未確定台詞の推定を補助する（全体再分析ではこれらを行わず純粋なモデル出力にする）。
+    `anchor_overrides` が True のとき（全体再分析・グループ再評価の両方で使用）、手動で
+    感情ラベルを確定した台詞（override.emotion_labels）は、モデル出力の代わりにしきい値
+    ベースの疑似スコアで確定表示する。加えて LLM 経路ではその確定感情をプロンプトの
+    アンカーヒントとして渡し、未確定台詞の推定を補助する。
     """
     analyzer = _get_or_create_analyzer(model_type, config.settings)
     # reader/writer ブレンド率は実行ごとに反映（モデル再読込は不要）。
@@ -1213,7 +1229,7 @@ def _perform_analysis(
         voices = [v for v in all_voices if v.index in restrict_indices]
     contexts = [ctx_map.get(v.index, []) for v in voices]
 
-    # グループ再評価: 手動で感情ラベルを確定した台詞は、しきい値ベースの疑似スコアで
+    # 手動で感情ラベルを確定した台詞は、しきい値ベースの疑似スコアで
     # 確定表示する（voice.index -> 疑似 EmotionResult）。表情は override 最優先で不変、
     # ここで変えるのは表示スコアのみ。合成は _resolve_voice と同一ロジックを再利用。
     synth_by_index: dict[int, "EmotionResult"] = {}
@@ -1244,10 +1260,9 @@ def _perform_analysis(
             # LLM 経路は DialogueGroup 単位で前後文脈ごとまとめて分析する。
             from .emotion.base import EMOTION_LABELS
             target_emotions = [e for e in EMOTION_LABELS if e not in manual_disabled]
-            # グループ再評価時のみ: ユーザーが手動で確定した感情ラベル
-            # （override.emotion_labels）を LLM への「固定アンカー」ヒントとして渡す
-            # （voice.index -> 感情キー列）。確定台詞の前後の推定精度を上げるのが狙い。
-            # 全体再分析では渡さず、純粋なモデル出力にする。
+            # ユーザーが手動で確定した感情ラベル（override.emotion_labels）を LLM への
+            # 「固定アンカー」ヒントとして渡す（voice.index -> 感情キー列）。
+            # 確定台詞の前後の推定精度を上げるのが狙い。
             label_hints: dict[int, list[str]] = {}
             if anchor_overrides:
                 overrides = _state.get("overrides", {})
@@ -1355,6 +1370,12 @@ def _perform_analysis(
             for lab in EMOTION_LABELS:
                 if d.get(lab, 0.0) >= threshold:
                     detected.add(lab)
+        # 手動で確定した感情も「検出済み」とみなす（ユーザーが指定した感情を自動OFFしない）。
+        for synth in synth_by_index.values():
+            d = synth.to_dict()
+            for lab in EMOTION_LABELS:
+                if d.get(lab, 0.0) >= threshold:
+                    detected.add(lab)
         effective_disabled = set(EMOTION_LABELS) - detected
         # 実効集合を設定として永続化（チェックUIや書き出しと一致させる）。
         new_disabled = sorted(effective_disabled)
@@ -1373,7 +1394,9 @@ def _perform_analysis(
     post_map = None
     if config.settings.postprocess_enabled:
         from .emotion_postprocess import apply_postprocessing
-        raw_map = {v.index: e for v, e in zip(voices, results)}
+        # 手動で確定した台詞は、モデル出力ではなく確定感情の疑似スコアで後処理に渡す
+        # （前後の台詞の余韻・急変/徐々の判定が、ユーザーの指定した感情に沿うようにする）。
+        raw_map = {v.index: synth_by_index.get(v.index, e) for v, e in zip(voices, results)}
         post_map = apply_postprocessing(voices, raw_map, config.settings, segment_of=segment_of)
 
     analysis = {}
@@ -1385,7 +1408,7 @@ def _perform_analysis(
                 break
 
         if voice.index in synth_by_index:
-            # グループ再評価で確定した台詞: 疑似スコアをそのまま表示（後処理は適用しない）。
+            # 手動で確定した台詞: 疑似スコアをそのまま表示（後処理は適用しない）。
             synth = synth_by_index[voice.index]
             analysis[voice.index] = {
                 "character_name": voice.character_name,
@@ -1457,7 +1480,11 @@ def analyze_emotions(req: AnalyzeRequest):
         raise HTTPException(400, "No config loaded")
 
     model_type = req.model or config.settings.emotion_model
-    analysis = _perform_analysis(project, config, req.timeline_index, model_type)
+    # 手動で確定した感情（個別設定の「感情で指定」）は全体再分析でも反映する
+    # （一覧の表示スコア・LLM の前後推定ヒント）。グループ再評価と同じ扱い。
+    analysis = _perform_analysis(
+        project, config, req.timeline_index, model_type, anchor_overrides=True,
+    )
     return {
         "count": len(analysis),
         "results": analysis,
@@ -1555,12 +1582,15 @@ def preview_execution(timeline_index: int = 0):
 
 
 def _build_scene_face_items(
-    project: YmmpProject, config: ProjectConfig, analysis: dict
+    project: YmmpProject, config: ProjectConfig, analysis: dict,
+    only_voice_indices: set[int] | None = None,
 ) -> list[tuple[int, set[str], list[dict]]]:
     """解析済みの全シーンについて、表情アイテム(.ymmp 形式の dict)を組み立てる。
 
     プロジェクトは変更しない。戻り値: [(timeline_index, 対象キャラ名集合, face_items), ...]
     （配置が無いシーンは含めない）。.ymmp 書き出しと YMM4 プラグインへの直接反映で共用する。
+    `only_voice_indices` を指定すると、配置は全体と同じ計算のまま、それらの台詞を含む
+    表情アイテムだけを返す（選択台詞だけをタイムラインへ送る用途）。
     """
     # 解析済みの全シーンを対象にする（複数シーン対応）。各 analysis item の
     # timeline_index から集合を作り、昇順に処理する（タグが無い旧データは 0 扱い）。
@@ -1568,6 +1598,8 @@ def _build_scene_face_items(
     results: list[tuple[int, set[str], list[dict]]] = []
     for tl in scene_indices:
         all_placements = _compute_all_placements(project, config, analysis, tl)
+        if only_voice_indices is not None:
+            all_placements = [p for p in all_placements if only_voice_indices.intersection(p.voice_indices)]
         if not all_placements:
             continue
 
@@ -1602,8 +1634,13 @@ def _build_scene_face_items(
     return results
 
 
+class FaceItemsRequest(BaseModel):
+    # 指定時はこれらの台詞を含む表情アイテムだけを返す（未指定＝解析済みの全体）。
+    voice_indices: list[int] | None = None
+
+
 @app.post("/api/execute/face-items")
-def execute_face_items():
+def execute_face_items(req: FaceItemsRequest | None = None):
     """.ymmp を保存せず、生成した表情アイテムだけを返す（YMM4 プラグインが
     開いているタイムラインへ直接反映するため）。プロジェクト状態は変更しない。"""
     project: YmmpProject | None = _state["project"]
@@ -1617,9 +1654,11 @@ def execute_face_items():
     if not analysis:
         raise HTTPException(400, "No analysis results. Run /api/analyze first.")
 
-    scene_results = _build_scene_face_items(project, config, analysis)
+    only = set(req.voice_indices) if req and req.voice_indices is not None else None
+    scene_results = _build_scene_face_items(project, config, analysis, only)
     return {
         "project_path": str(project.path),
+        "partial": only is not None,
         "scenes": [
             {
                 "timeline_index": tl,
@@ -1766,6 +1805,8 @@ def _resolve_voice(mapper, char_config, presets, a: dict, override: dict | None,
     part_overrides = (override or {}).get("part_overrides") or {}
     psd_layer_overrides = (override or {}).get("psd_layer_overrides") or {}
     is_psd = psd is not None
+    # 「通常」の追加パターンから選ぶ種。台詞（キャラ・位置・本文）ごとに決定的。
+    seed = f"{a.get('character_name', '')}|{a.get('frame', '')}|{a.get('serif', '')}"
 
     if override and override.get("preset_name"):
         preset_name = override["preset_name"]
@@ -1788,16 +1829,16 @@ def _resolve_voice(mapper, char_config, presets, a: dict, override: dict | None,
                 labels, override.get("emotion_tier"), threshold,
                 mapper.weak_max, mapper.strong_min, char_config.compound_max_score,
             )
-            slot_key, preset_name = mapper.resolve_slot(synth, threshold)
+            slot_key, preset_name = mapper.resolve_slot(synth, threshold, seed)
             if is_psd:
                 parts = _psd_parts(psd, preset_name, psd_layer_overrides)
             else:
-                parts = mapper.resolve_parts(synth, threshold)
+                parts = mapper.resolve_parts(synth, threshold, seed)
                 _apply_part_overrides(parts, part_overrides, presets)
             return (slot_key, preset_name, "override", parts)
 
     emotion = EmotionResult(**a["emotion"])
-    slot_key, preset_name = mapper.resolve_slot(emotion, threshold)
+    slot_key, preset_name = mapper.resolve_slot(emotion, threshold, seed)
     source = "mapping"
 
     if a.get("gradient") and a["gradient"].get("type"):
@@ -1818,7 +1859,7 @@ def _resolve_voice(mapper, char_config, presets, a: dict, override: dict | None,
             source = "override"
         return (slot_key, preset_name, source, parts)
 
-    parts = mapper.resolve_parts(emotion, threshold)
+    parts = mapper.resolve_parts(emotion, threshold, seed)
 
     # パーツ個別変更のみの上書き: 自動解決結果に最終オーバーレイし override 扱いにする。
     # （これが無いと書き出しでパーツ変更が破棄され、[個別]バッジも出ない。）
@@ -2091,6 +2132,7 @@ def _config_to_dict(config: ProjectConfig) -> dict:
                 "compound_max_score": c.compound_max_score,
                 "emotion_parts": c.emotion_parts,
                 "gradient_presets": c.gradient_presets,
+                "default_presets_extra": c.default_presets_extra,
                 "persona_valence": c.persona_valence,
                 "persona_arousal": c.persona_arousal,
                 "persona_strength": c.persona_strength,
@@ -2149,6 +2191,7 @@ def _build_config_from_dict(data: dict) -> ProjectConfig:
             compound_max_score=char_raw.get("compound_max_score", 0.65),
             emotion_parts=char_raw.get("emotion_parts", {}),
             gradient_presets=char_raw.get("gradient_presets", {}),
+            default_presets_extra=list(char_raw.get("default_presets_extra") or []),
             persona_valence=char_raw.get("persona_valence", 0.0),
             persona_arousal=char_raw.get("persona_arousal", 0.0),
             persona_strength=char_raw.get("persona_strength", 0.0),

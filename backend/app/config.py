@@ -29,6 +29,9 @@ class CharacterConfig:
     compound_max_score: float = 0.65
     emotion_parts: dict[str, dict[str, str]] = field(default_factory=dict)
     gradient_presets: dict[str, str] = field(default_factory=dict)
+    # 「通常」の追加パターン。通常と判定された台詞は emotion_presets["default"] と
+    # これらからランダムに選ぶ（同じプリセットを複数入れると選ばれやすくなる）。
+    default_presets_extra: list[str] = field(default_factory=list)
     # キャラ性格マップ(#4・ゲート機能): 感情価×覚醒度の事前分布。strength=0 で無効。
     persona_valence: float = 0.0   # -1..1 ネガ⇔ポジ
     persona_arousal: float = 0.0   # -1..1 落ち着き⇔ハイテンション
@@ -159,6 +162,7 @@ def load_config(path: str | Path) -> ProjectConfig:
             compound_max_score=char_raw.get("compound_max_score", 0.65),
             emotion_parts=char_raw.get("emotion_parts", {}),
             gradient_presets=char_raw.get("gradient_presets", {}),
+            default_presets_extra=list(char_raw.get("default_presets_extra") or []),
             persona_valence=char_raw.get("persona_valence", 0.0),
             persona_arousal=char_raw.get("persona_arousal", 0.0),
             persona_strength=char_raw.get("persona_strength", 0.0),
@@ -217,6 +221,7 @@ def save_config(config: ProjectConfig, path: str | Path) -> None:
             "compound_max_score": char.compound_max_score,
             "emotion_parts": char.emotion_parts,
             "gradient_presets": char.gradient_presets,
+            "default_presets_extra": char.default_presets_extra,
             "persona_valence": char.persona_valence,
             "persona_arousal": char.persona_arousal,
             "persona_strength": char.persona_strength,

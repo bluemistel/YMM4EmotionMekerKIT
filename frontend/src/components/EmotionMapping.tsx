@@ -31,6 +31,7 @@ interface CharacterConfig {
   compound_max_score: number;
   emotion_parts: Record<string, Record<string, string>>;
   gradient_presets: Record<string, string>;
+  default_presets_extra?: string[];
   preset_names?: string[];
   available_files?: Record<string, string[]>;
 }
@@ -157,6 +158,7 @@ export default function EmotionMapping({
       compound_max_score: cfg.compound_max_score,
       emotion_parts: cfg.emotion_parts,
       gradient_presets: cfg.gradient_presets,
+      default_presets_extra: cfg.default_presets_extra || [],
     });
   }
 
@@ -283,6 +285,12 @@ export default function EmotionMapping({
     commitChange(updated);
   }
 
+  // 「通常」の追加パターン（重複可＝選ばれやすさの重み）。
+  const defaultExtras = config.default_presets_extra || [];
+  function setDefaultExtras(list: string[]) {
+    commitChange({ ...config, default_presets_extra: list });
+  }
+
   function toggleExpand(key: string) {
     setExpandedEmotions((prev) => {
       const next = new Set(prev);
@@ -363,22 +371,23 @@ export default function EmotionMapping({
                 className="flex items-center gap-3"
                 style={{ padding: "4px 6px", ...(rowHit ? HIT_STYLE : {}) }}
               >
-                {!isDefault ? (
-                  <button
-                    onClick={() => toggleExpand(em.key)}
-                    className="btn-ghost flex-shrink-0"
-                    style={{ width: "18px", fontSize: "0.65rem", color: "var(--text-faint)" }}
-                  >
-                    {isExpanded ? "▼" : "▶"}
-                  </button>
-                ) : (
-                  <span style={{ width: "18px" }} className="flex-shrink-0" />
-                )}
+                <button
+                  onClick={() => toggleExpand(em.key)}
+                  className="btn-ghost flex-shrink-0"
+                  style={{ width: "18px", fontSize: "0.65rem", color: "var(--text-faint)" }}
+                  title={isDefault ? "「通常」のパターンを追加" : undefined}
+                >
+                  {isExpanded ? "▼" : "▶"}
+                </button>
                 <span
                   className="flex-shrink-0"
                   style={{ width: "40px", fontSize: "0.9rem", fontWeight: 700, color: `var(${em.cssVar})` }}
+                  title={isDefault && defaultExtras.length ? `追加パターン ${defaultExtras.length} 件` : undefined}
                 >
                   {em.label}
+                  {isDefault && defaultExtras.length > 0 && (
+                    <span style={{ fontSize: "0.62rem", fontWeight: 600, marginLeft: "2px", color: "var(--accent)" }}>+{defaultExtras.length}</span>
+                  )}
                 </span>
                 <PresetSelect
                   value={config.emotion_presets[em.key] || ""}
@@ -389,6 +398,47 @@ export default function EmotionMapping({
                   psd={isPsd}
                 />
               </div>
+
+              {isDefault && isExpanded && (
+                <div className="animate-fadeIn" style={{ marginLeft: "36px", marginTop: "2px", paddingLeft: "12px", borderLeft: "1px solid var(--border-dim)" }}>
+                  <p style={{ fontSize: "0.7rem", color: "var(--text-faint)", padding: "2px 6px 4px" }}>
+                    「通常」になる台詞は、これらのプリセットからランダムに選ばれます
+                  </p>
+                  {defaultExtras.map((name, i) => (
+                    <div key={i} className="flex items-center gap-3" style={{ padding: "3px 6px" }}>
+                      <span style={{ width: "14px" }} className="flex-shrink-0" />
+                      <span className="flex-shrink-0" style={{ width: "56px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                        パターン{i + 2}
+                      </span>
+                      <PresetSelect
+                        value={name}
+                        onChange={(v) => setDefaultExtras(defaultExtras.map((x, j) => (j === i ? v : x)))}
+                        presetNames={presetNames}
+                        characterName={characterName}
+                        basePresetName={basePresetName}
+                        psd={isPsd}
+                      />
+                      <button
+                        onClick={() => setDefaultExtras(defaultExtras.filter((_, j) => j !== i))}
+                        className="btn-ghost flex-shrink-0"
+                        style={{ fontSize: "0.85rem", color: "var(--text-faint)" }}
+                        title="このパターンを削除"
+                      >
+                        &times;
+                      </button>
+                    </div>
+                  ))}
+                  <div style={{ padding: "3px 6px" }}>
+                    <button
+                      onClick={() => setDefaultExtras([...defaultExtras, ""])}
+                      className="btn-ghost"
+                      style={{ fontSize: "0.74rem", color: "var(--accent)" }}
+                    >
+                      ＋ 通常のパターンを追加
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {!isDefault && isExpanded && (
                 <div className="animate-fadeIn" style={{ marginLeft: "36px", marginTop: "2px", paddingLeft: "12px", borderLeft: "1px solid var(--border-dim)" }}>

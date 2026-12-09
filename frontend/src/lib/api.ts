@@ -539,6 +539,14 @@ export const api = {
     );
   },
 
+  /** 1 台詞の保存済み学習ラベル（感情キー）を返す。未ラベルなら null。 */
+  lookupTrainingLabel(text: string, character?: string) {
+    return request<{ emotion: string | null }>(
+      "/api/training/label/lookup",
+      { method: "POST", body: JSON.stringify({ text, character }) }
+    );
+  },
+
   clearTrainingLabels() {
     return request<{ status: string }>("/api/training/labels", { method: "DELETE" });
   },
@@ -579,6 +587,8 @@ interface ElectronAPI {
   ymm4LoadLive?: () => Promise<string>;
   /** 生成した表情アイテムを開いているタイムラインへ直接追加する */
   ymm4Apply?: () => Promise<Ymm4ApplyResult>;
+  /** 指定した台詞（voice index）を含む表情アイテムだけを、開いているタイムラインへ送る */
+  ymm4ApplySelection?: (voiceIndices: number[]) => Promise<Ymm4ApplyResult>;
 }
 
 export interface Ymm4ApplyResult {
@@ -600,6 +610,13 @@ export async function ymm4LoadLive(): Promise<string> {
   return e.ymm4LoadLive();
 }
 
+/** 選択した台詞の表情アイテムだけを YMM4 のタイムラインへ送る。プラグイン外では例外。 */
+export async function ymm4ApplySelection(voiceIndices: number[]): Promise<Ymm4ApplyResult> {
+  const e = getElectronAPI();
+  if (!e?.ymm4ApplySelection) throw new Error("YMM4 プラグイン版でのみ利用できます");
+  return e.ymm4ApplySelection(voiceIndices);
+}
+
 /** 表情アイテムを YMM4 の開いているタイムラインへ直接反映する。プラグイン外では例外。 */
 export async function ymm4Apply(): Promise<Ymm4ApplyResult> {
   const e = getElectronAPI();
@@ -609,7 +626,7 @@ export async function ymm4Apply(): Promise<Ymm4ApplyResult> {
 
 /** App version shown in the settings panel when running in a plain browser
  *  (Electron reports the real packaged version via getAppVersion). */
-export const APP_VERSION_FALLBACK = "1.0.11";
+export const APP_VERSION_FALLBACK = "1.1.0";
 
 function getElectronAPI(): ElectronAPI | undefined {
   if (typeof window === "undefined") return undefined;
