@@ -37,6 +37,8 @@
   <ItemGroup>
     <!-- YMM4 本体同梱の DLL を参照するだけ（Private=false: 出力にコピーしない）。 -->
     <Reference Include="YukkuriMovieMaker.Plugin" HintPath="$(Ymm4Directory)\YukkuriMovieMaker.Plugin.dll" Private="false" />
+    <Reference Include="YukkuriMovieMaker" HintPath="$(Ymm4Directory)\YukkuriMovieMaker.dll" Private="false" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(Ymm4Directory)\Newtonsoft.Json.dll" Private="false" />
     <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(Ymm4Directory)\Microsoft.Web.WebView2.Core.dll" Private="false" />
     <Reference Include="Microsoft.Web.WebView2.Wpf" HintPath="$(Ymm4Directory)\Microsoft.Web.WebView2.Wpf.dll" Private="false" />
   </ItemGroup>

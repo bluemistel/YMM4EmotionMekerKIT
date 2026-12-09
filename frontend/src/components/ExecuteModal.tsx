@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { api, pickSavePath } from "@/lib/api";
+import { api, pickSavePath, isYmm4Plugin, ymm4Apply, type Ymm4ApplyResult } from "@/lib/api";
 
 interface Props {
   projectPath: string;
@@ -30,6 +30,8 @@ export default function ExecuteModal({ projectPath, hasAnalysis }: Props) {
   const [executing, setExecuting] = useState(false);
   const [result, setResult] = useState<{ status: string; output_path: string; face_items_count: number; scene_count?: number } | null>(null);
   const [error, setError] = useState("");
+  const [applying, setApplying] = useState(false);
+  const [applyResult, setApplyResult] = useState<Ymm4ApplyResult | null>(null);
 
   useEffect(() => {
     setOutputPath(defaultOutput);
@@ -38,6 +40,7 @@ export default function ExecuteModal({ projectPath, hasAnalysis }: Props) {
   useEffect(() => {
     function onOpen() {
       setResult(null);
+      setApplyResult(null);
       setError("");
       setOutputPath(defaultOutput);
       setOpen(true);
@@ -66,7 +69,22 @@ export default function ExecuteModal({ projectPath, hasAnalysis }: Props) {
     }
   }
 
+  async function handleApplyToYmm4() {
+    setApplying(true);
+    setError("");
+    setApplyResult(null);
+    try {
+      setApplyResult(await ymm4Apply());
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setApplying(false);
+    }
+  }
+
   if (!open) return null;
+  // モーダルはクライアントでのみ開くため、ここでの判定はプリレンダーと食い違わない。
+  const inPlugin = isYmm4Plugin();
 
   return (
     <div
@@ -85,6 +103,39 @@ export default function ExecuteModal({ projectPath, hasAnalysis }: Props) {
         </div>
 
         <div className="space-y-3">
+          {inPlugin && (
+            <div style={{ border: "1px solid var(--border-dim)", borderRadius: "8px", padding: "14px", marginBottom: "8px" }}>
+              <p style={{ fontSize: "0.875rem", fontWeight: 700, color: "var(--text-primary)", marginBottom: "4px" }}>YMM4 に直接反映</p>
+              <p style={{ fontSize: "0.72rem", color: "var(--text-faint)", marginBottom: "10px" }}>
+                開いているタイムラインに表情アイテムを追加します（対象キャラの既存の表情アイテムは置き換え）。YMM4 の Ctrl+Z で1回で元に戻せます。
+                「YMM4 の編集中タイムラインを読み込む」で読み込んだ場合のみ使えます。
+              </p>
+              <button
+                onClick={handleApplyToYmm4}
+                disabled={applying || executing || !hasAnalysis}
+                className="btn-primary w-full"
+                style={{ opacity: applying ? 0.5 : 1 }}
+              >
+                {applying ? "反映中..." : !hasAnalysis ? "先に感情分析を実行してください" : "YMM4 のタイムラインに反映"}
+              </button>
+              {applyResult && (
+                <div className="animate-fadeIn" style={{ marginTop: "10px", fontSize: "0.8125rem", color: "var(--text-secondary)" }}>
+                  <p style={{ color: "var(--em-happiness)", fontWeight: 700 }}>反映しました</p>
+                  <p>
+                    追加: <span className="mono-text" style={{ color: "var(--accent)", fontWeight: 700 }}>{applyResult.added}</span> / {applyResult.face_items_count} 件
+                    （置き換えた既存アイテム: {applyResult.removed} 件）
+                  </p>
+                  {applyResult.failures.length > 0 && (
+                    <ul style={{ color: "var(--em-anger)", marginTop: "4px", paddingLeft: "1.2em", listStyle: "disc" }}>
+                      {applyResult.failures.slice(0, 10).map((f, i) => <li key={i}>{f}</li>)}
+                      {applyResult.failures.length > 10 && <li>ほか {applyResult.failures.length - 10} 件</li>}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div>
             <label className="label-text" style={{ display: "block", marginBottom: "4px" }}>出力ファイルパス</label>
             <div className="flex gap-2">

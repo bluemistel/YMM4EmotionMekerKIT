@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState, useRef, useEffect } from "react";
-import { api, pickYmmpPath, pickExePath, resolveDroppedPath } from "@/lib/api";
+import { api, pickYmmpPath, pickExePath, resolveDroppedPath, isYmm4Plugin, ymm4LoadLive } from "@/lib/api";
 
 export type FlowPhase =
   | "idle"
@@ -48,6 +48,9 @@ export default function ProjectLoader({ onRunPipeline, phase, message, exePath =
   const [exeDraft, setExeDraft] = useState(exePath);
   const [exeSaved, setExeSaved] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  // 静的書き出し時のプリレンダーと一致させるため、プラグイン判定はマウント後に行う。
+  const [inPlugin, setInPlugin] = useState(false);
+  useEffect(() => setInPlugin(isYmm4Plugin()), []);
 
   const busy = phase === "loading" || phase === "detecting" || phase === "analyzing";
 
@@ -107,6 +110,15 @@ export default function ProjectLoader({ onRunPipeline, phase, message, exePath =
     validateAndRun(resolved);
   }
 
+  async function handleLoadLive() {
+    try {
+      const p = await ymm4LoadLive();
+      validateAndRun(p);
+    } catch (e) {
+      setHint(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function handlePick() {
     const picked = await pickYmmpPath();
     if (picked) validateAndRun(picked);
@@ -155,8 +167,19 @@ export default function ProjectLoader({ onRunPipeline, phase, message, exePath =
           または下のボタン／パス入力から開けます。開くと自動で解析まで進みます。
         </p>
 
+        {inPlugin && (
+          <div className="mb-4 flex flex-col items-center gap-1.5">
+            <button onClick={handleLoadLive} disabled={busy} className="btn-primary">
+              YMM4 の編集中タイムラインを読み込む
+            </button>
+            <span style={{ fontSize: "0.72rem", color: "var(--text-faint)" }}>
+              保存していない変更も含めて、いま YMM4 で開いているプロジェクトをそのまま解析します。
+            </span>
+          </div>
+        )}
+
         <div className="flex gap-2.5 justify-center items-center flex-wrap">
-          <button onClick={handlePick} disabled={busy} className="btn-primary">
+          <button onClick={handlePick} disabled={busy} className={inPlugin ? "btn-secondary" : "btn-primary"}>
             ファイルを選択
           </button>
           <input

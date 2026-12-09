@@ -1554,24 +1554,18 @@ def preview_execution(timeline_index: int = 0):
     }
 
 
-@app.post("/api/execute")
-def execute(req: ExecuteRequest):
-    project: YmmpProject | None = _state["project"]
-    config: ProjectConfig | None = _state["config"]
-    analysis = _state.get("analysis_results", {})
+def _build_scene_face_items(
+    project: YmmpProject, config: ProjectConfig, analysis: dict
+) -> list[tuple[int, set[str], list[dict]]]:
+    """解析済みの全シーンについて、表情アイテム(.ymmp 形式の dict)を組み立てる。
 
-    if project is None:
-        raise HTTPException(400, "No project loaded")
-    if config is None:
-        raise HTTPException(400, "No config loaded")
-    if not analysis:
-        raise HTTPException(400, "No analysis results. Run /api/analyze first.")
-
+    プロジェクトは変更しない。戻り値: [(timeline_index, 対象キャラ名集合, face_items), ...]
+    （配置が無いシーンは含めない）。.ymmp 書き出しと YMM4 プラグインへの直接反映で共用する。
+    """
     # 解析済みの全シーンを対象にする（複数シーン対応）。各 analysis item の
-    # timeline_index から集合を作り、昇順に書き出す（タグが無い旧データは 0 扱い）。
+    # timeline_index から集合を作り、昇順に処理する（タグが無い旧データは 0 扱い）。
     scene_indices = sorted({int(v.get("timeline_index", 0)) for v in analysis.values()})
-
-    total_face_items = 0
+    results: list[tuple[int, set[str], list[dict]]] = []
     for tl in scene_indices:
         all_placements = _compute_all_placements(project, config, analysis, tl)
         if not all_placements:
@@ -1604,13 +1598,63 @@ def execute(req: ExecuteRequest):
                     remark=f"[Auto] {p.preset_name}",
                 )
             face_items.append(item)
+        results.append((tl, {p.character_name for p in all_placements}, face_items))
+    return results
 
+
+@app.post("/api/execute/face-items")
+def execute_face_items():
+    """.ymmp を保存せず、生成した表情アイテムだけを返す（YMM4 プラグインが
+    開いているタイムラインへ直接反映するため）。プロジェクト状態は変更しない。"""
+    project: YmmpProject | None = _state["project"]
+    config: ProjectConfig | None = _state["config"]
+    analysis = _state.get("analysis_results", {})
+
+    if project is None:
+        raise HTTPException(400, "No project loaded")
+    if config is None:
+        raise HTTPException(400, "No config loaded")
+    if not analysis:
+        raise HTTPException(400, "No analysis results. Run /api/analyze first.")
+
+    scene_results = _build_scene_face_items(project, config, analysis)
+    return {
+        "project_path": str(project.path),
+        "scenes": [
+            {
+                "timeline_index": tl,
+                "target_characters": sorted(target_chars),
+                "face_items": face_items,
+            }
+            for tl, target_chars, face_items in scene_results
+        ],
+        "face_items_count": sum(len(f) for _, _, f in scene_results),
+    }
+
+
+@app.post("/api/execute")
+def execute(req: ExecuteRequest):
+    project: YmmpProject | None = _state["project"]
+    config: ProjectConfig | None = _state["config"]
+    analysis = _state.get("analysis_results", {})
+
+    if project is None:
+        raise HTTPException(400, "No project loaded")
+    if config is None:
+        raise HTTPException(400, "No config loaded")
+    if not analysis:
+        raise HTTPException(400, "No analysis results. Run /api/analyze first.")
+
+    scene_results = _build_scene_face_items(project, config, analysis)
+    total_face_items = 0
+    for tl, target_chars, face_items in scene_results:
         # 重複適用を防ぐため、書き出すキャラの既存表情アイテムを除去してから挿入する
         # （YMM4 は同区間で最下部の1つしか適用しないため、古い手動/前回分が残ると誤適用になる）。
-        target_chars = {p.character_name for p in all_placements}
         project.remove_face_items(target_chars, tl)
         project.insert_face_items(face_items, tl)
         total_face_items += len(face_items)
+    # 従来どおり「解析済みシーン数」を返す（配置が無いシーンも数える）。
+    scene_indices = sorted({int(v.get("timeline_index", 0)) for v in analysis.values()})
 
     output_path = req.output_path
     if output_path is None or not str(output_path).strip():

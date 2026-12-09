@@ -21,7 +21,12 @@ public sealed class KitPlugin : IToolPlugin
     public bool AllowMultipleInstances => false;
 }
 
-public sealed class KitViewModel;
+/// <summary>YMM4 が開いているタイムライン情報を受け取る（ITimelineToolViewModel）。</summary>
+public sealed class KitViewModel : ITimelineToolViewModel
+{
+    public TimelineToolInfo? Info { get; private set; }
+    public void SetTimelineToolInfo(TimelineToolInfo info) => Info = info;
+}
 
 /// <summary>
 /// 既存の Next.js UI（frontend/out）を WebView2 で表示するビュー。
@@ -40,6 +45,8 @@ public sealed class KitView : UserControl
         Text = "EmotionMaker KIT を起動しています…（初回は感情分析モデルの読み込みに時間がかかります）",
     };
     private KitSettings _settings = new();
+    private int _port;
+    private Task? _init;
 
     public KitView()
     {
@@ -50,7 +57,10 @@ public sealed class KitView : UserControl
         grid.Children.Add(_status);
         _web.Visibility = Visibility.Hidden;
         Content = grid;
-        Loaded += async (_, _) => await InitializeAsync();
+        // Loaded はドッキングの付け替え等で複数回発生する。WebView2 は同じコントロールを
+        // 別の環境で再初期化できない（"already initialized with a different
+        // CoreWebView2Environment"）ため、初期化は最初の 1 回だけ行う。
+        Loaded += async (_, _) => await (_init ??= InitializeAsync());
     }
 
     private async Task InitializeAsync()
@@ -63,7 +73,7 @@ public sealed class KitView : UserControl
                 throw new InvalidOperationException(
                     $"UI フォルダ（frontend/out）が見つかりません。\n{KitSettings.SettingsPath} の FrontendDir を設定してください。");
 
-            int port = await BackendHost.EnsureStartedAsync(_settings);
+            int port = _port = await BackendHost.EnsureStartedAsync(_settings);
 
             // YMM4 本体の WebView2 と設定が衝突しないよう、専用のユーザーデータフォルダを使う。
             var userData = Path.Combine(
@@ -132,13 +142,16 @@ public sealed class KitView : UserControl
             openExeDialog: () => call("openExeDialog"),
             openExternal: (url) => call("openExternal", url),
             getAppVersion: () => call("getAppVersion"),
+            // YMM4 プラグイン専用: 開いているタイムラインの読み込み／表情の直接反映。
+            ymm4LoadLive: () => call("ymm4LoadLive"),
+            ymm4Apply: () => call("ymm4Apply"),
             // WebView2 ではドロップしたファイルの絶対パスを同期取得できない（試作では未対応）。
             getPathForFile: () => "",
           };
         })();
         """;
 
-    private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    private async void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         int id = 0;
         try
@@ -158,9 +171,11 @@ public sealed class KitView : UserControl
                 "openExeDialog" => OpenFile("YukkuriMovieMaker.exe を選択", "実行ファイル (*.exe)|*.exe|すべてのファイル (*.*)|*.*"),
                 "openExternal" => OpenExternal(Arg0()),
                 "getAppVersion" => PluginVersion(),
+                "ymm4LoadLive" => LiveTimeline.ExportProject(TimelineInfo),
+                "ymm4Apply" => await LiveTimeline.ApplyFaceItemsAsync(TimelineInfo, _port),
                 _ => throw new InvalidOperationException($"Unknown method: {method}"),
             };
-            Reply(new JsonObject { ["id"] = id, ["result"] = JsonValue.Create(result) });
+            Reply(new JsonObject { ["id"] = id, ["result"] = result as JsonNode ?? JsonValue.Create(result) });
         }
         catch (Exception ex)
         {
@@ -172,6 +187,8 @@ public sealed class KitView : UserControl
         _web.CoreWebView2?.PostWebMessageAsJson(payload.ToJsonString());
 
     private Window? Owner => Window.GetWindow(this);
+
+    private TimelineToolInfo? TimelineInfo => (DataContext as KitViewModel)?.Info;
 
     private string? OpenFile(string title, string filter)
     {

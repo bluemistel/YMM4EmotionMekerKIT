@@ -573,6 +573,38 @@ interface ElectronAPI {
   openExternal?: (url: string) => Promise<boolean>;
   getAppVersion?: () => Promise<string>;
   getPathForFile?: (file: File) => string;
+  /** YMM4 プラグイン（WebView2）で動作中のときだけ true */
+  isYmm4Plugin?: boolean;
+  /** 開いているタイムラインを .ymmp 形式で一時ファイルに書き出し、そのパスを返す */
+  ymm4LoadLive?: () => Promise<string>;
+  /** 生成した表情アイテムを開いているタイムラインへ直接追加する */
+  ymm4Apply?: () => Promise<Ymm4ApplyResult>;
+}
+
+export interface Ymm4ApplyResult {
+  face_items_count: number;
+  added: number;
+  removed: number;
+  failures: string[];
+}
+
+/** YMM4 プラグイン版として動作しているか（タイムライン直接連携が使える）。 */
+export function isYmm4Plugin(): boolean {
+  return !!getElectronAPI()?.isYmm4Plugin;
+}
+
+/** YMM4 で開いているタイムラインを読み込み用に書き出す。プラグイン外では例外。 */
+export async function ymm4LoadLive(): Promise<string> {
+  const e = getElectronAPI();
+  if (!e?.ymm4LoadLive) throw new Error("YMM4 プラグイン版でのみ利用できます");
+  return e.ymm4LoadLive();
+}
+
+/** 表情アイテムを YMM4 の開いているタイムラインへ直接反映する。プラグイン外では例外。 */
+export async function ymm4Apply(): Promise<Ymm4ApplyResult> {
+  const e = getElectronAPI();
+  if (!e?.ymm4Apply) throw new Error("YMM4 プラグイン版でのみ利用できます");
+  return e.ymm4Apply();
 }
 
 /** App version shown in the settings panel when running in a plain browser
