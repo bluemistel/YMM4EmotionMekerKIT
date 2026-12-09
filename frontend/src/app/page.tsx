@@ -50,6 +50,7 @@ export default function Home() {
   const [placementsByScene, setPlacementsByScene] = useState<Record<number, PlacementItem[] | null>>({});
   const [currentTimelineIndex, setCurrentTimelineIndex] = useState(0);
   const [analyzingScene, setAnalyzingScene] = useState<number | null>(null);
+  const [groupAnalyzing, setGroupAnalyzing] = useState(false);
   const [selectedVoiceIndex, setSelectedVoiceIndex] = useState<number | null>(null);
   const [mappingTab, setMappingTab] = useState<"mapping" | "override">("mapping");
   const [flowPhase, setFlowPhase] = useState<FlowPhase>("idle");
@@ -419,6 +420,33 @@ export default function Home() {
     await runAnalysisFor(currentTimelineIndex);
   }
 
+  async function handleReanalyzeGroup(groupId: number) {
+    // 指定グループ（文脈単位）だけを再分析し、当該グループの結果のみ差し替える。
+    // 全体を再実行しないため、台詞量が多くても高速・低トークン。
+    const tl = currentTimelineIndex;
+    setGroupAnalyzing(true);
+    try {
+      const res = await api.analyzeGroup(groupId, tl);
+      // 返却された当該グループの台詞のみ既存のシーン分析にマージ（他は保持）。
+      setAnalysisByScene((prev) => ({
+        ...prev,
+        [tl]: { ...(prev[tl] ?? {}), ...res.results },
+      }));
+      if (res.disabled_emotions) setDisabledEmotions(res.disabled_emotions);
+      try {
+        const preview = await api.previewExecution(tl);
+        setScenePlacements(tl, preview.placements);
+      } catch {
+        // preview may fail if some characters are unconfigured
+      }
+    } catch (e) {
+      setFlowPhase("error");
+      setFlowMessage(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGroupAnalyzing(false);
+    }
+  }
+
   const totalFrames = currentScene?.video_info?.Length || currentScene?.max_frame || project?.video_info?.Length || 0;
 
   const characterColors: Record<string, string> = {};
@@ -577,7 +605,9 @@ export default function Home() {
                     if (ch) setSelectedCharacter(ch);
                   }}
                   onReanalyze={handleReanalyze}
+                  onReanalyzeGroup={handleReanalyzeGroup}
                   analyzing={flowPhase === "analyzing"}
+                  groupAnalyzing={groupAnalyzing}
                   selectedVoiceIndex={selectedVoiceIndex}
                 />
 

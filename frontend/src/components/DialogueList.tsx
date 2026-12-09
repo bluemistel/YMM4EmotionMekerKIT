@@ -45,7 +45,9 @@ interface Props {
   fps: number;
   onSelectVoice?: (voiceIndex: number) => void;
   onReanalyze?: () => void;
+  onReanalyzeGroup?: (groupId: number) => void;
   analyzing?: boolean;
+  groupAnalyzing?: boolean;
   selectedVoiceIndex?: number | null;
 }
 
@@ -54,7 +56,9 @@ export default function DialogueList({
   fps,
   onSelectVoice,
   onReanalyze,
+  onReanalyzeGroup,
   analyzing,
+  groupAnalyzing,
   selectedVoiceIndex,
 }: Props) {
   const [filter, setFilter] = useState("");
@@ -71,6 +75,16 @@ export default function DialogueList({
           item.serif.includes(filter) || item.character_name.includes(filter)
       )
     : items;
+
+  // 選択中の台詞が属するグループID（未選択・グループ未検出時は null）。
+  const selectedItem =
+    selectedVoiceIndex != null
+      ? items.find((it) => it.voiceIndex === selectedVoiceIndex)
+      : undefined;
+  const selectedGroupId =
+    selectedItem?.group_id !== undefined && selectedItem?.group_id !== null
+      ? selectedItem.group_id
+      : null;
 
   let lastGroupId: number | null | undefined = undefined;
 
@@ -108,10 +122,22 @@ export default function DialogueList({
               分析中...
             </span>
           )}
+          {onReanalyzeGroup && selectedGroupId !== null && (
+            <button
+              onClick={() => onReanalyzeGroup(selectedGroupId)}
+              disabled={groupAnalyzing || analyzing}
+              className="btn-secondary flex items-center gap-1.5"
+              style={{ fontSize: "0.76rem", padding: "5px 14px" }}
+              title="選択中の台詞が属するグループ（文脈単位）だけを再評価します。手動で確定した感情ラベルは、しきい値ベースの疑似スコアで確定表示されます（LLMではその確定感情を手がかりに前後の精度も高めます）。"
+            >
+              {groupAnalyzing && <span className="spinner" />}
+              グループ再評価
+            </button>
+          )}
           {onReanalyze && (
             <button
               onClick={onReanalyze}
-              disabled={analyzing}
+              disabled={analyzing || groupAnalyzing}
               className="btn-secondary"
               style={{ fontSize: "0.76rem", padding: "5px 14px" }}
             >

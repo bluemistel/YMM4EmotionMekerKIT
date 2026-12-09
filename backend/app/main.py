@@ -166,6 +166,11 @@ class AnalyzeRequest(BaseModel):
     timeline_index: int = 0
     model: str | None = None
 
+class AnalyzeGroupRequest(BaseModel):
+    timeline_index: int = 0
+    group_id: int
+    model: str | None = None
+
 class ExecuteRequest(BaseModel):
     timeline_index: int = 0
     output_path: str | None = None
@@ -1119,41 +1124,79 @@ def load_workstate(req: WorkstateLoadRequest):
 
 # --- Analysis endpoints ---
 
-@app.post("/api/analyze")
-def analyze_emotions(req: AnalyzeRequest):
-    project: YmmpProject | None = _state["project"]
-    config: ProjectConfig | None = _state["config"]
-    if project is None:
-        raise HTTPException(400, "No project loaded")
-    if config is None:
-        raise HTTPException(400, "No config loaded")
+def _perform_analysis(
+    project: YmmpProject,
+    config: ProjectConfig,
+    timeline_index: int,
+    model_type: str,
+    restrict_indices: set[int] | None = None,
+    anchor_overrides: bool = False,
+) -> dict:
+    """感情分析の本体。`restrict_indices` が None なら当該シーン全体、指定時は
+    その voice_index 集合（＝1グループ）だけを再分析して結果をマージする。
 
-    model_type = req.model or config.settings.emotion_model
+    部分（グループ）再分析では、文脈は常にシーン全体から構築するが、モデル呼び出し
+    （＝コストのかかる箇所）は対象台詞だけに絞る。無効感情の自動判定は全体分析でしか
+    行わず（部分結果で全体設定を上書きしない）、既存の無効集合をそのまま適用する。
+
+    `anchor_overrides`（グループ再評価専用）が True のとき、手動で感情ラベルを確定した
+    台詞（override.emotion_labels）は、モデル出力の代わりにしきい値ベースの疑似スコアで
+    確定表示する。加えて LLM 経路ではその確定感情をプロンプトのアンカーヒントとして渡し、
+    未確定台詞の推定を補助する（全体再分析ではこれらを行わず純粋なモデル出力にする）。
+    """
     analyzer = _get_or_create_analyzer(model_type, config.settings)
     # reader/writer ブレンド率は実行ごとに反映（モデル再読込は不要）。
     if hasattr(analyzer, "reader_weight"):
         analyzer.reader_weight = config.settings.reader_weight
-    # 自動OFF が ON のときは、検出判定のためにマスク前の出力が必要なので
-    # アナライザのマッピング段マスクを無効化（後段で実効集合をマスクする）。
+
     auto_disable = config.settings.auto_disable_undetected
     manual_disabled = set(config.settings.disabled_emotions or [])
+    # 無効感情の自動再判定は「全体分析」時のみ。部分再分析では全体設定を上書きしない。
+    recompute_disabled = auto_disable and restrict_indices is None
+    # 自動再判定するときだけ、検出のためマスクを一時解除。それ以外は現行集合を使う。
     if hasattr(analyzer, "disabled_emotions"):
-        analyzer.disabled_emotions = set() if auto_disable else manual_disabled
+        analyzer.disabled_emotions = set() if recompute_disabled else manual_disabled
 
-    voices = project.get_voice_items(req.timeline_index)
+    all_voices = project.get_voice_items(timeline_index)
     groups: list[DialogueGroup] = _state.get("groups", [])
 
     # 場面/文脈セグメントを算出（無音ギャップ秒 × プロジェクト FPS でフレーム換算）。
-    fps = project.get_fps(req.timeline_index)
+    fps = project.get_fps(timeline_index)
     gap_frames = max(1, round(config.settings.context_gap_seconds * fps))
-    segment_of = segment_by_gap(voices, gap_frames)
+    segment_of = segment_by_gap(all_voices, gap_frames)
 
     # 話者分離つき・直前Nターンのみの文脈を構築（対象自身/後続/別セグメントは含めない）。
+    # 部分再分析でも文脈は全体から作る（対象台詞の直前会話を正しく与えるため）。
     speaker_labels = config.settings.context_speaker_labels
     ctx_map = build_preceding_contexts(
-        voices, config.settings.context_turns, speaker_labels, segment_of=segment_of
+        all_voices, config.settings.context_turns, speaker_labels, segment_of=segment_of
     )
+
+    # 対象台詞（全体 or 指定グループの subset）。
+    if restrict_indices is None:
+        voices = all_voices
+    else:
+        voices = [v for v in all_voices if v.index in restrict_indices]
     contexts = [ctx_map.get(v.index, []) for v in voices]
+
+    # グループ再評価: 手動で感情ラベルを確定した台詞は、しきい値ベースの疑似スコアで
+    # 確定表示する（voice.index -> 疑似 EmotionResult）。表情は override 最優先で不変、
+    # ここで変えるのは表示スコアのみ。合成は _resolve_voice と同一ロジックを再利用。
+    synth_by_index: dict[int, "EmotionResult"] = {}
+    if anchor_overrides:
+        overrides = _state.get("overrides", {})
+        thr = config.settings.emotion_threshold
+        weak_max = config.settings.intensity_weak_max
+        strong_min = config.settings.intensity_strong_min
+        for v in voices:
+            ov = overrides.get(v.index) or overrides.get(str(v.index))
+            if ov and ov.get("emotion_labels"):
+                cc = config.characters.get(v.character_name)
+                cmax = cc.compound_max_score if cc else 0.65
+                synth_by_index[v.index] = _synth_emotion_from_labels(
+                    ov["emotion_labels"], ov.get("emotion_tier"), thr,
+                    weak_max, strong_min, cmax,
+                )
 
     def _target_text(v: VoiceItem) -> str:
         if speaker_labels and v.character_name:
@@ -1167,13 +1210,34 @@ def analyze_emotions(req: AnalyzeRequest):
             # LLM 経路は DialogueGroup 単位で前後文脈ごとまとめて分析する。
             from .emotion.base import EMOTION_LABELS
             target_emotions = [e for e in EMOTION_LABELS if e not in manual_disabled]
+            # グループ再評価時のみ: ユーザーが手動で確定した感情ラベル
+            # （override.emotion_labels）を LLM への「固定アンカー」ヒントとして渡す
+            # （voice.index -> 感情キー列）。確定台詞の前後の推定精度を上げるのが狙い。
+            # 全体再分析では渡さず、純粋なモデル出力にする。
+            label_hints: dict[int, list[str]] = {}
+            if anchor_overrides:
+                overrides = _state.get("overrides", {})
+                for v in all_voices:
+                    ov = overrides.get(v.index) or overrides.get(str(v.index))
+                    if ov:
+                        labels = ov.get("emotion_labels")
+                        if labels:
+                            label_hints[v.index] = [
+                                lab for lab in labels if lab not in manual_disabled
+                            ]
+                label_hints = {k: v for k, v in label_hints.items() if v}
             analysis_groups: list[DialogueGroup] = _state.get("groups") or []
             if not analysis_groups:
-                analysis_groups = detect_groups(voices, gap_frames)
+                analysis_groups = detect_groups(all_voices, gap_frames)
+            # 部分再分析では対象台詞を含むグループだけを解析（＝APIコール/トークン削減）。
+            if restrict_indices is not None:
+                analysis_groups = [
+                    g for g in analysis_groups if set(g.voice_indices) & restrict_indices
+                ]
             index_to_result: dict[int, EmotionResult] = {v.index: EmotionResult() for v in voices}
             for g in analysis_groups:
                 group_voices = sorted(
-                    [v for v in voices if v.index in set(g.voice_indices)],
+                    [v for v in all_voices if v.index in set(g.voice_indices)],
                     key=lambda v: v.frame,
                 )
                 if not group_voices:
@@ -1188,10 +1252,12 @@ def analyze_emotions(req: AnalyzeRequest):
                             "strength": cc.persona_strength,
                         }
                 group_results = analyzer.analyze_group(
-                    group_voices, group_personas, target_emotions
+                    group_voices, group_personas, target_emotions,
+                    label_hints=(label_hints or None),
                 )
                 for v, r in zip(group_voices, group_results):
-                    index_to_result[v.index] = r
+                    if v.index in index_to_result:
+                        index_to_result[v.index] = r
             results = [index_to_result[v.index] for v in voices]
         else:
             texts = [_target_text(v) for v in voices]
@@ -1246,7 +1312,7 @@ def analyze_emotions(req: AnalyzeRequest):
 
     # 実効的な無効ラベル集合を決定する。
     from .emotion.base import EMOTION_LABELS
-    if auto_disable:
+    if recompute_disabled:
         # マスク前（このループ前）の出力から検出された感情を判定。
         threshold = config.settings.emotion_threshold
         detected: set[str] = set()
@@ -1262,6 +1328,7 @@ def analyze_emotions(req: AnalyzeRequest):
             config.settings.disabled_emotions = new_disabled
             auto_save_config(config)
     else:
+        # 手動指定 or 部分再分析: 現行の無効集合をそのまま適用する。
         effective_disabled = manual_disabled
 
     # 無効ラベルを最終マスク（LLM 経路や辞書由来の残差も確実にゼロ化）。
@@ -1283,7 +1350,23 @@ def analyze_emotions(req: AnalyzeRequest):
                 group_id = g.group_id
                 break
 
-        if post_map and voice.index in post_map:
+        if voice.index in synth_by_index:
+            # グループ再評価で確定した台詞: 疑似スコアをそのまま表示（後処理は適用しない）。
+            synth = synth_by_index[voice.index]
+            analysis[voice.index] = {
+                "character_name": voice.character_name,
+                "serif": voice.serif,
+                "frame": voice.frame,
+                "length": voice.length,
+                "emotion": synth.to_dict(),
+                "dominant": synth.dominant(),
+                "group_id": group_id,
+                "raw_emotion": None,
+                "gradient": None,
+                "decay": None,
+                "timeline_index": timeline_index,
+            }
+        elif post_map and voice.index in post_map:
             post = post_map[voice.index]
             analysis[voice.index] = {
                 "character_name": voice.character_name,
@@ -1296,7 +1379,7 @@ def analyze_emotions(req: AnalyzeRequest):
                 "raw_emotion": post.raw.to_dict(),
                 "gradient": {"values": post.gradient, "type": post.gradient_type},
                 "decay": {"residual": post.decay_residual},
-                "timeline_index": req.timeline_index,
+                "timeline_index": timeline_index,
             }
         else:
             analysis[voice.index] = {
@@ -1310,22 +1393,81 @@ def analyze_emotions(req: AnalyzeRequest):
                 "raw_emotion": None,
                 "gradient": None,
                 "decay": None,
-                "timeline_index": req.timeline_index,
+                "timeline_index": timeline_index,
             }
 
     _resolve_for_analysis(config, analysis, _state.get("overrides", {}))
-    # 複数シーン併存: 既存 analysis から当該シーン分のみ除去して当シーンの結果で更新
-    # （voice index は全シーン一意なので衝突しない。再分析は当該シーンのみ置換）。
-    merged = {
-        k: v
-        for k, v in _state.get("analysis_results", {}).items()
-        if v.get("timeline_index") != req.timeline_index
-    }
+    if restrict_indices is None:
+        # 全体再分析: 既存 analysis から当該シーン分のみ除去して当シーンの結果で更新
+        # （voice index は全シーン一意なので衝突しない）。
+        merged = {
+            k: v
+            for k, v in _state.get("analysis_results", {}).items()
+            if v.get("timeline_index") != timeline_index
+        }
+    else:
+        # 部分（グループ）再分析: 既存結果は保持し、対象台詞だけを差し替える。
+        merged = dict(_state.get("analysis_results", {}))
     merged.update(analysis)
     _state["analysis_results"] = merged
+    return analysis
+
+
+@app.post("/api/analyze")
+def analyze_emotions(req: AnalyzeRequest):
+    project: YmmpProject | None = _state["project"]
+    config: ProjectConfig | None = _state["config"]
+    if project is None:
+        raise HTTPException(400, "No project loaded")
+    if config is None:
+        raise HTTPException(400, "No config loaded")
+
+    model_type = req.model or config.settings.emotion_model
+    analysis = _perform_analysis(project, config, req.timeline_index, model_type)
     return {
         "count": len(analysis),
         "results": analysis,
+        "disabled_emotions": list(config.settings.disabled_emotions or []),
+    }
+
+
+@app.post("/api/analyze/group")
+def analyze_group_emotions(req: AnalyzeGroupRequest):
+    """1グループ（文脈単位）だけを再分析する。全体を再実行せず、対象台詞のみ
+    モデル/API を呼ぶため、台詞量が多いプロジェクトでも高速・低トークンで済む。
+    """
+    project: YmmpProject | None = _state["project"]
+    config: ProjectConfig | None = _state["config"]
+    if project is None:
+        raise HTTPException(400, "No project loaded")
+    if config is None:
+        raise HTTPException(400, "No config loaded")
+
+    # 対象シーンのグループ状態を保証する。別シーンのグループが残っている場合や
+    # 未検出の場合は、フロントと同じ判定（gap=1）で当該シーンを検出し直す。
+    groups: list[DialogueGroup] = _state.get("groups", [])
+    if not groups or _state.get("groups_timeline_index") != req.timeline_index:
+        voices = project.get_voice_items(req.timeline_index)
+        groups = detect_groups(voices, 1)
+        _state["groups"] = groups
+        _state["groups_timeline_index"] = req.timeline_index
+
+    target = next((g for g in groups if g.group_id == req.group_id), None)
+    if target is None:
+        raise HTTPException(404, f"Group {req.group_id} not found")
+    restrict = set(target.voice_indices)
+    if not restrict:
+        raise HTTPException(400, "Group has no voices")
+
+    model_type = req.model or config.settings.emotion_model
+    analysis = _perform_analysis(
+        project, config, req.timeline_index, model_type,
+        restrict_indices=restrict, anchor_overrides=True,
+    )
+    return {
+        "count": len(analysis),
+        "results": analysis,
+        "group_id": req.group_id,
         "disabled_emotions": list(config.settings.disabled_emotions or []),
     }
 
@@ -1505,6 +1647,36 @@ def _psd_parts(psd, preset_name: str | None, psd_layer_overrides: dict | None) -
     }
 
 
+def _synth_emotion_from_labels(labels, tier, threshold, weak_max, strong_min, compound_max_score):
+    """手動指定された感情ラベル（クリック順）から疑似的な EmotionResult を合成する。
+
+    単独ラベル＋強弱帯(tier)ならしきい値ベースのスコアを、複合（2つ以上）なら
+    `compound_max_score` を上限とした拮抗スコアを割り当てる。表情解決（_resolve_voice）と
+    グループ再評価の疑似スコア表示の双方から使う唯一の合成ロジック（ドリフト防止）。
+    """
+    from .emotion.base import EmotionResult
+    synth = EmotionResult()
+    labels = [e for e in (labels or []) if hasattr(EmotionResult(), e)][:3]
+    if not labels:
+        return synth
+    if len(labels) == 1 and tier in ("weak", "mid", "strong"):
+        # 第1感情のみ: ユーザー指定の強弱帯にスコアを合成し、resolve_slot の
+        # 強度別分岐（emotion_intensity_presets、未設定は中へフォールバック）に委ねる。
+        if tier == "weak":
+            score = max(threshold + 0.01, (threshold + weak_max) / 2)
+        elif tier == "strong":
+            score = min(1.0, strong_min + 0.05)
+        else:
+            score = (weak_max + strong_min) / 2
+        setattr(synth, labels[0], score)
+    else:
+        # 複合（2つ以上）: 拮抗スコアを合成。強弱は意味を成さないため無視。
+        cap = min(0.6, max(0.05, compound_max_score))
+        for i, lab in enumerate(labels):
+            setattr(synth, lab, max(threshold + 0.01, cap - i * 0.05))
+    return synth
+
+
 def _resolve_voice(mapper, char_config, presets, a: dict, override: dict | None, threshold: float, psd=None):
     """Single source of truth for per-voice expression resolution.
 
@@ -1530,29 +1702,14 @@ def _resolve_voice(mapper, char_config, presets, a: dict, override: dict | None,
 
     # 感情で指定（クリック順）: ランク降順スコアの EmotionResult を合成し、
     # 既存の感情マッピング（単一/複合・強度別）で表情を解決する。
+    # しきい値はユーザー設定（mapper に反映済み）を使う。
     if override and override.get("emotion_labels"):
         labels = [e for e in override["emotion_labels"] if hasattr(EmotionResult(), e)][:3]
         if labels:
-            synth = EmotionResult()
-            tier = override.get("emotion_tier")
-            if len(labels) == 1 and tier in ("weak", "mid", "strong"):
-                # 第1感情のみ: ユーザー指定の強弱帯にスコアを合成し、resolve_slot の
-                # 強度別分岐（emotion_intensity_presets、未設定は中へフォールバック）に委ねる。
-                # しきい値はユーザー設定（mapper に反映済み）を使う。
-                weak_max = mapper.weak_max
-                strong_min = mapper.strong_min
-                if tier == "weak":
-                    score = max(threshold + 0.01, (threshold + weak_max) / 2)
-                elif tier == "strong":
-                    score = min(1.0, strong_min + 0.05)
-                else:
-                    score = (weak_max + strong_min) / 2
-                setattr(synth, labels[0], score)
-            else:
-                # 複合（2つ以上）: 拮抗スコアを合成。強弱は意味を成さないため無視。
-                cap = min(0.6, max(0.05, char_config.compound_max_score))
-                for i, lab in enumerate(labels):
-                    setattr(synth, lab, max(threshold + 0.01, cap - i * 0.05))
+            synth = _synth_emotion_from_labels(
+                labels, override.get("emotion_tier"), threshold,
+                mapper.weak_max, mapper.strong_min, char_config.compound_max_score,
+            )
             slot_key, preset_name = mapper.resolve_slot(synth, threshold)
             if is_psd:
                 parts = _psd_parts(psd, preset_name, psd_layer_overrides)

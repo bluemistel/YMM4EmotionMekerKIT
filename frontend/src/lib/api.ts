@@ -403,6 +403,16 @@ export const api = {
     );
   },
 
+  analyzeGroup(groupId: number, timelineIndex = 0, model?: string) {
+    return request<{ count: number; results: Record<string, AnalysisItem>; group_id: number; disabled_emotions?: string[] }>(
+      "/api/analyze/group",
+      {
+        method: "POST",
+        body: JSON.stringify({ timeline_index: timelineIndex, group_id: groupId, model }),
+      }
+    );
+  },
+
   getAnalysisResult(timelineIndex?: number) {
     const qs = timelineIndex != null ? `?timeline_index=${timelineIndex}` : "";
     return request<{ results: Record<string, AnalysisItem>; disabled_emotions?: string[] }>(`/api/analyze/result${qs}`);

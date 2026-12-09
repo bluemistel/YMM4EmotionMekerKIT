@@ -330,12 +330,41 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
             },
         }
 
-    def _build_group_user_message(self, voices, target_emotions: list[str] | None = None) -> str:
+    @staticmethod
+    def _labels_ja(labels: list[str]) -> str:
+        """感情キー列を日本語表記（喜・楽 等）に変換。未知キーはそのまま。"""
+        out = []
+        for lab in labels:
+            desc = _EMOTION_DESCRIPTIONS.get(lab)
+            out.append(desc[0] if desc else lab)
+        return "・".join(out)
+
+    def _build_group_user_message(
+        self,
+        voices,
+        target_emotions: list[str] | None = None,
+        label_hints: dict[int, list[str]] | None = None,
+    ) -> str:
         emotions = target_emotions or EMOTION_LABELS
         lines = ["【会話】"]
+        has_hint = False
         for i, v in enumerate(voices, 1):
             speaker = v.character_name or "話者"
-            lines.append(f"{i}. {speaker}: {v.serif}")
+            hint = label_hints.get(getattr(v, "index", None)) if label_hints else None
+            if hint:
+                has_hint = True
+                lines.append(
+                    f"{i}. {speaker}: {v.serif}  ※ユーザー確定感情: {self._labels_ja(hint)}"
+                )
+            else:
+                lines.append(f"{i}. {speaker}: {v.serif}")
+        if has_hint:
+            # 手動で確定された感情を「固定アンカー」として与え、前後の台詞の推定精度を上げる。
+            lines.extend([
+                "",
+                "※印の台詞はユーザーが感情を確定済みです。その台詞は該当感情を主要（高スコア）とみなし、",
+                "それらを揺るがせない前提（文脈の手がかり）として、前後の台詞の感情スコアをより正確に推定してください。",
+            ])
         example_item = json.dumps({e: 0.0 for e in emotions}, ensure_ascii=False)
         example = f'{{"scores": [{example_item}, ...]}}'
         lines.extend([
@@ -538,7 +567,12 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
         voices: list[VoiceItem],
         personas: dict[str, dict] | None = None,
         target_emotions: list[str] | None = None,
+        label_hints: dict[int, list[str]] | None = None,
     ) -> list[EmotionResult]:
+        """`label_hints`（voice.index -> 感情キー列）が与えられた台詞は、ユーザーが
+        手動で確定した感情としてプロンプトに固定アンカーとして提示し、前後の台詞の
+        推定精度を高める。値は voice.index で引くため、内部のソート/チャンク分割の
+        影響を受けない。"""
         if not voices:
             return []
 
@@ -548,10 +582,10 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
         sorted_voices = [v for _, v in indexed]
 
         if len(sorted_voices) <= _CHUNK_SIZE:
-            chunk_results = self._analyze_chunk(sorted_voices, personas, target_emotions)
+            chunk_results = self._analyze_chunk(sorted_voices, personas, target_emotions, label_hints)
             sorted_results = chunk_results
         else:
-            sorted_results = self._analyze_chunked(sorted_voices, personas, target_emotions)
+            sorted_results = self._analyze_chunked(sorted_voices, personas, target_emotions, label_hints)
 
         # Map back to original input order.
         results_by_input_index = [None] * len(voices)
@@ -567,6 +601,7 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
         voices: list,
         personas: dict[str, dict] | None,
         target_emotions: list[str] | None,
+        label_hints: dict[int, list[str]] | None = None,
     ) -> list[EmotionResult]:
         stride = _CHUNK_SIZE - _CHUNK_OVERLAP * 2  # 16
         chunks: list[dict] = []
@@ -589,7 +624,7 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
 
         results_by_pos: dict[int, EmotionResult] = {}
         for chunk in chunks:
-            chunk_results = self._analyze_chunk(chunk["voices"], personas, target_emotions)
+            chunk_results = self._analyze_chunk(chunk["voices"], personas, target_emotions, label_hints)
             for idx, res in enumerate(chunk_results):
                 pos = chunk["start"] + idx
                 # Authoritative chunk is the one whose main range contains this position.
@@ -609,8 +644,9 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
         voices: list,
         personas: dict[str, dict] | None,
         target_emotions: list[str] | None,
+        label_hints: dict[int, list[str]] | None = None,
     ) -> list[EmotionResult]:
-        user_msg = self._build_group_user_message(voices, target_emotions)
+        user_msg = self._build_group_user_message(voices, target_emotions, label_hints)
         # JSON array output can be token-heavy; give a generous budget while
         # still capping per-request cost.
         max_tokens = max(500, len(voices) * 80)
