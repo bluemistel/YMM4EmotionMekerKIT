@@ -14,6 +14,7 @@
     "build:backend": "node scripts/build-backend.js",
     "build:electron": "electron-builder --win",
     "build:plugin": "npm run build:frontend && node scripts/build-plugin.js",
+    "build:booth": "node scripts/build-booth.js",
     "build": "npm run build:frontend && npm run build:backend && npm run build:electron",
     "postinstall": "cd frontend && npm install"
   },
