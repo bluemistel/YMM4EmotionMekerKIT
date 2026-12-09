@@ -403,6 +403,16 @@ export const api = {
     );
   },
 
+  listLlmModels(provider: "claude" | "openai" | "deepseek", apiKey?: string, refresh = false) {
+    return request<{ provider: string; auto_model: string; models: { id: string; display_name: string }[] }>(
+      "/api/llm/models",
+      {
+        method: "POST",
+        body: JSON.stringify({ provider, api_key: apiKey || null, refresh }),
+      }
+    );
+  },
+
   analyzeGroup(groupId: number, timelineIndex = 0, model?: string) {
     return request<{ count: number; results: Record<string, AnalysisItem>; group_id: number; disabled_emotions?: string[] }>(
       "/api/analyze/group",

@@ -49,6 +49,7 @@ from .ymm4_settings import get_default_tachie_parts
 from .timing_engine import FacePlacement, compute_face_placements
 from .ymmp_parser import CharacterInfo, VoiceItem, YmmpProject
 from .emotion.base import EmotionResult
+from .emotion.model_catalog import list_models, normalize_model_setting, pick_light_model, FALLBACK_MODELS
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -740,6 +741,39 @@ def auto_load_saved_config():
         raise HTTPException(404, "No saved config found")
     _state["config"] = config
     return _config_to_dict(config)
+
+
+class ListLlmModelsRequest(BaseModel):
+    provider: str  # "claude" | "openai" | "deepseek"
+    # 未保存の入力中キーで試せるよう任意指定可（ローカルAPIのみ。保存・ログ出力しない）。
+    api_key: str | None = None
+    refresh: bool = False
+
+
+@app.post("/api/llm/models")
+def list_llm_models(req: ListLlmModelsRequest):
+    """プロバイダの利用可能モデル一覧と「自動」で選ばれるモデルを返す。"""
+    if req.provider not in FALLBACK_MODELS:
+        raise HTTPException(400, f"Unknown provider: {req.provider}")
+    key = (req.api_key or "").strip()
+    if not key:
+        config: ProjectConfig | None = _state["config"]
+        key = (config.settings.llm_api_key if config else "") or ""
+    if not key:
+        raise HTTPException(400, "API キーが未設定です。")
+    try:
+        models = list_models(req.provider, key, use_cache=not req.refresh)
+    except Exception as e:
+        name = type(e).__name__
+        if "Authentication" in name or "PermissionDenied" in name:
+            raise HTTPException(401, "API キーが無効か、モデル一覧の取得権限がありません。")
+        raise HTTPException(502, f"モデル一覧を取得できませんでした（{name}）。")
+    auto = pick_light_model(req.provider, models) or FALLBACK_MODELS[req.provider]
+    return {
+        "provider": req.provider,
+        "auto_model": auto,
+        "models": [{"id": m["id"], "display_name": m["display_name"]} for m in models],
+    }
 
 
 class UpdateSettingsRequest(BaseModel):
@@ -2047,9 +2081,9 @@ def _build_config_from_dict(data: dict) -> ProjectConfig:
         gradient_gradual_max_delta=settings_raw.get("gradient_gradual_max_delta", 0.15),
         ymm4_exe_path=settings_raw.get("ymm4_exe_path", ""),
         llm_api_key=settings_raw.get("llm_api_key", ""),
-        llm_model_claude=settings_raw.get("llm_model_claude", "claude-haiku-4-5-20251001"),
-        llm_model_openai=settings_raw.get("llm_model_openai", "gpt-5.4-mini"),
-        llm_model_deepseek=settings_raw.get("llm_model_deepseek", "deepseek-v4-flash"),
+        llm_model_claude=normalize_model_setting("claude", settings_raw.get("llm_model_claude")),
+        llm_model_openai=normalize_model_setting("openai", settings_raw.get("llm_model_openai")),
+        llm_model_deepseek=normalize_model_setting("deepseek", settings_raw.get("llm_model_deepseek")),
         llm_reasoning_effort=settings_raw.get("llm_reasoning_effort", "low"),
         personalization_enabled=settings_raw.get("personalization_enabled", False),
         personalization_strength=settings_raw.get("personalization_strength", 0.5),

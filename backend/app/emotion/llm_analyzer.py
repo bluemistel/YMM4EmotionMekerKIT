@@ -7,6 +7,7 @@ import re
 
 from ..ymmp_parser import VoiceItem
 from .base import EmotionAnalyzer, EmotionResult, EMOTION_LABELS
+from .model_catalog import FALLBACK_MODELS, is_auto, resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -141,16 +142,29 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
         # OpenAI 推論モデル（GPT-5 / o 系）の推論の深さ。gpt-4o 系では無視。
         self.reasoning_effort = (reasoning_effort or "").strip() or None
 
-        # 既定は軽量・現役モデル（設定が空のときの保険。通常は設定値が渡る）。
-        if provider == "claude":
-            self.model = model or "claude-haiku-4-5-20251001"
-        elif provider == "deepseek":
-            self.model = model or "deepseek-v4-flash"
-        else:
-            self.model = model or "gpt-5.4-mini"
+        # model が None のときは既知の軽量モデル（保険）。"auto" は初回呼び出し時に
+        # 各社のモデル一覧から最新の軽量モデルへ解決する（model_catalog）。
+        prov_key = provider if provider in FALLBACK_MODELS else "openai"
+        self._model_setting = model or FALLBACK_MODELS[prov_key]
+        self._resolved_model: str | None = None
+
+    @property
+    def model(self) -> str:
+        """API に渡す実モデルID。"auto" は一度だけ解決してキャッシュする。"""
+        if self._resolved_model is None:
+            prov_key = self.provider if self.provider in FALLBACK_MODELS else "openai"
+            self._resolved_model = resolve_model(prov_key, self._model_setting, self.api_key)
+            if is_auto(self._model_setting):
+                logger.info("Auto-selected %s model: %s", prov_key, self._resolved_model)
+        return self._resolved_model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._model_setting = value
+        self._resolved_model = None
 
     def _is_openai_reasoning_model(self) -> bool:
-        """OpenAI の推論モデル（GPT-5 / o1 / o3 / o4 系）かを名前から判定する。
+        """OpenAI の推論モデル（GPT-5 以降 / o 系）かを名前から判定する。
 
         推論モデルは Chat Completions の引数仕様が異なる（max_completion_tokens 必須・
         temperature 非対応・reasoning_effort 対応・推論トークンを消費）。
@@ -159,7 +173,11 @@ class LlmEmotionAnalyzer(EmotionAnalyzer):
         if self.provider != "openai":
             return False
         m = (self.model or "").lower()
-        return m.startswith("gpt-5") or m.startswith("o1") or m.startswith("o3") or m.startswith("o4")
+        # gpt-5 以降（gpt-6, gpt-5.4-mini 等）と o 系（o1/o3/o4/...）を推論モデルとみなす。
+        g = re.match(r"^gpt-(\d+)", m)
+        if g:
+            return int(g.group(1)) >= 5
+        return bool(re.match(r"^o\d", m))
 
     # ------------------------------------------------------------------
     # Client helpers

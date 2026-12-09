@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from .emotion.model_catalog import normalize_model_setting
+
 
 @dataclass
 class CharacterConfig:
@@ -76,10 +78,11 @@ class Settings:
     ymm4_exe_path: str = ""
     llm_api_key: str = ""
     # LLM 感情分析で使うモデルID（プロバイダ別）。既定は軽量・現役モデル。
-    # 設定UIのプリセット／カスタム入力から変更でき、モデル提供終了時もここで対応できる。
-    llm_model_claude: str = "claude-haiku-4-5-20251001"
-    llm_model_openai: str = "gpt-5.4-mini"
-    llm_model_deepseek: str = "deepseek-v4-flash"
+    # "auto" は各社のモデル一覧から最新の軽量モデルを自動選択（新モデルへ自動追従）。
+    # 設定UIのプリセット／カスタム入力で固定IDも指定できる。
+    llm_model_claude: str = "auto"
+    llm_model_openai: str = "auto"
+    llm_model_deepseek: str = "auto"
     # OpenAI 推論モデル（GPT-5 / o 系）の推論の深さ。none/low/medium/high/xhigh。
     # 感情分析は軽い分類タスクのため既定は low（高速・低コスト）。gpt-4o 系では無視される。
     llm_reasoning_effort: str = "low"
@@ -130,9 +133,9 @@ def load_config(path: str | Path) -> ProjectConfig:
         gradient_gradual_max_delta=settings_raw.get("gradient_gradual_max_delta", 0.15),
         ymm4_exe_path=settings_raw.get("ymm4_exe_path", ""),
         llm_api_key=settings_raw.get("llm_api_key", ""),
-        llm_model_claude=settings_raw.get("llm_model_claude", "claude-haiku-4-5-20251001"),
-        llm_model_openai=settings_raw.get("llm_model_openai", "gpt-5.4-mini"),
-        llm_model_deepseek=settings_raw.get("llm_model_deepseek", "deepseek-v4-flash"),
+        llm_model_claude=normalize_model_setting("claude", settings_raw.get("llm_model_claude")),
+        llm_model_openai=normalize_model_setting("openai", settings_raw.get("llm_model_openai")),
+        llm_model_deepseek=normalize_model_setting("deepseek", settings_raw.get("llm_model_deepseek")),
         llm_reasoning_effort=settings_raw.get("llm_reasoning_effort", "low"),
         personalization_enabled=settings_raw.get("personalization_enabled", False),
         personalization_strength=settings_raw.get("personalization_strength", 0.5),

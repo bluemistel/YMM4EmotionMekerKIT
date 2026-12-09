@@ -24,19 +24,30 @@ const MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "llm_deepseek", label: "LLM — DeepSeek (API キー必要)" },
 ];
 
-// LLM 使用モデルのプリセット（軽量＝推奨/高精度）。値は API のモデルID。
+// LLM 使用モデルのプリセット。"auto" は各社のモデル一覧から最新の軽量モデルを自動選択する
+// （新モデルが出てもアプリ更新なしで追従）。それ以外は API のモデルIDを固定指定。
+const AUTO_MODEL = "auto";
+const AUTO_LABEL = "自動（最新の軽量モデル・推奨）";
+const LLM_PROVIDER_KEY: Record<"llm_claude" | "llm_openai" | "llm_deepseek", "claude" | "openai" | "deepseek"> = {
+  llm_claude: "claude",
+  llm_openai: "openai",
+  llm_deepseek: "deepseek",
+};
 const LLM_MODEL_PRESETS: Record<"llm_claude" | "llm_openai" | "llm_deepseek", { value: string; label: string }[]> = {
   llm_claude: [
-    { value: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5（軽量・高速・推奨）" },
+    { value: AUTO_MODEL, label: AUTO_LABEL },
+    { value: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5（軽量・高速）" },
     { value: "claude-sonnet-4-5-20250929", label: "Claude Sonnet 4.5（高精度）" },
   ],
   llm_openai: [
-    { value: "gpt-5.4-mini", label: "GPT-5.4 mini（最新・軽量）" },
+    { value: AUTO_MODEL, label: AUTO_LABEL },
+    { value: "gpt-5.4-mini", label: "GPT-5.4 mini（軽量）" },
     { value: "gpt-4o-mini", label: "GPT-4o mini（軽量・安定）" },
     { value: "gpt-4o", label: "GPT-4o（高精度）" },
   ],
   llm_deepseek: [
-    { value: "deepseek-v4-flash", label: "DeepSeek V4 Flash（軽量・高速・推奨）" },
+    { value: AUTO_MODEL, label: AUTO_LABEL },
+    { value: "deepseek-v4-flash", label: "DeepSeek V4 Flash（軽量・高速）" },
     { value: "deepseek-chat", label: "DeepSeek Chat（汎用）" },
   ],
 };
@@ -184,9 +195,13 @@ export default function SettingsModal({ exePath, onExePathChange }: Props) {
   // 感情分析モデル
   const [emotionModel, setEmotionModel] = useState("local");
   const [llmApiKey, setLlmApiKey] = useState("");
-  const [llmModelClaude, setLlmModelClaude] = useState("claude-haiku-4-5-20251001");
-  const [llmModelOpenai, setLlmModelOpenai] = useState("gpt-5.4-mini");
-  const [llmModelDeepseek, setLlmModelDeepseek] = useState("deepseek-v4-flash");
+  const [llmModelClaude, setLlmModelClaude] = useState(AUTO_MODEL);
+  const [llmModelOpenai, setLlmModelOpenai] = useState(AUTO_MODEL);
+  const [llmModelDeepseek, setLlmModelDeepseek] = useState(AUTO_MODEL);
+  // プロバイダから取得したモデル一覧と「自動」の解決先（プロバイダ別に保持）。
+  const [fetchedModels, setFetchedModels] = useState<Record<string, { auto: string; ids: string[] }>>({});
+  const [modelListLoading, setModelListLoading] = useState(false);
+  const [modelListError, setModelListError] = useState("");
   const [llmReasoningEffort, setLlmReasoningEffort] = useState("low");
   const [modelSaving, setModelSaving] = useState(false);
   const [modelSavedMsg, setModelSavedMsg] = useState("");
@@ -328,6 +343,19 @@ export default function SettingsModal({ exePath, onExePathChange }: Props) {
     if (provider === "llm_claude") setLlmModelClaude(value);
     else if (provider === "llm_deepseek") setLlmModelDeepseek(value);
     else setLlmModelOpenai(value);
+  }
+
+  async function handleFetchModels(provider: "llm_claude" | "llm_openai" | "llm_deepseek") {
+    setModelListLoading(true);
+    setModelListError("");
+    try {
+      const r = await api.listLlmModels(LLM_PROVIDER_KEY[provider], llmApiKey.trim() || undefined, true);
+      setFetchedModels((prev) => ({ ...prev, [provider]: { auto: r.auto_model, ids: r.models.map((m) => m.id) } }));
+    } catch (e) {
+      setModelListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModelListLoading(false);
+    }
   }
 
   async function handleSaveModel() {
@@ -579,8 +607,9 @@ export default function SettingsModal({ exePath, onExePathChange }: Props) {
                       <select
                         value={(() => {
                           const presets = LLM_MODEL_PRESETS[emotionModel];
+                          const fetchedIds = fetchedModels[emotionModel]?.ids ?? [];
                           const cur = llmModelFor(emotionModel);
-                          return presets.some((p) => p.value === cur) ? cur : CUSTOM_MODEL;
+                          return presets.some((p) => p.value === cur) || fetchedIds.includes(cur) ? cur : CUSTOM_MODEL;
                         })()}
                         onChange={(e) => {
                           if (e.target.value === CUSTOM_MODEL) return; // カスタムは下のテキストで入力
@@ -590,22 +619,53 @@ export default function SettingsModal({ exePath, onExePathChange }: Props) {
                         style={{ fontSize: "0.8rem", marginBottom: "6px" }}
                       >
                         {LLM_MODEL_PRESETS[emotionModel].map((o) => (
-                          <option key={o.value} value={o.value}>{o.label}</option>
+                          <option key={o.value} value={o.value}>
+                            {o.value === AUTO_MODEL && fetchedModels[emotionModel]
+                              ? `${o.label} → ${fetchedModels[emotionModel].auto}`
+                              : o.label}
+                          </option>
                         ))}
+                        {(() => {
+                          const presetIds = new Set(LLM_MODEL_PRESETS[emotionModel].map((p) => p.value));
+                          const extra = (fetchedModels[emotionModel]?.ids ?? []).filter((id) => !presetIds.has(id));
+                          return extra.length > 0 ? (
+                            <optgroup label="取得したモデル一覧">
+                              {extra.map((id) => (
+                                <option key={id} value={id}>{id}</option>
+                              ))}
+                            </optgroup>
+                          ) : null;
+                        })()}
                         <option value={CUSTOM_MODEL}>カスタム（手入力）</option>
                       </select>
                       <input
                         type="text"
                         value={llmModelFor(emotionModel)}
                         onChange={(e) => setLlmModelFor(emotionModel, e.target.value)}
-                        placeholder="モデルID"
+                        placeholder="モデルID（auto で自動選択）"
                         className="input-field w-full"
                         style={{ fontSize: "0.78rem" }}
                         autoComplete="off"
                         spellCheck={false}
                       />
+                      <div className="flex items-center gap-2 mt-2">
+                        <button
+                          type="button"
+                          onClick={() => handleFetchModels(emotionModel)}
+                          disabled={modelListLoading}
+                          className="btn-secondary flex items-center gap-1.5"
+                          style={{ fontSize: "0.72rem", padding: "3px 10px" }}
+                          title="API キーで利用できる最新のモデル一覧を各社から取得します"
+                        >
+                          {modelListLoading && <span className="spinner" />}
+                          モデル一覧を取得
+                        </button>
+                        {modelListError && (
+                          <span style={{ fontSize: "0.7rem", color: "var(--em-anger)" }}>{modelListError}</span>
+                        )}
+                      </div>
                       <p style={{ fontSize: "0.7rem", color: "var(--text-faint)", marginTop: "4px", lineHeight: 1.6 }}>
-                        軽量モデル（Haiku / mini / Flash）は高速・低コストです。モデルIDは任意で手入力でき、提供終了時もここで変更できます。
+                        「自動」は分析時に各社のモデル一覧から最新の軽量モデル（Haiku / mini / Flash 系）を選ぶため、新モデルにも自動で追従します（一覧は1日キャッシュ。取得できない時は既知の軽量モデルを使用）。特定のモデルに固定したい場合はプリセット・一覧・手入力で指定できます。
                       </p>
                       {emotionModel === "llm_openai" && (
                         <div className="mt-2">
