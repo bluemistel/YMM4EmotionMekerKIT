@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+  <!--
+    YMM4 ツールプラグイン版 EmotionMaker KIT（試作）。
+    既存の Next.js UI を WebView2 で表示し、Python バックエンドを子プロセスで起動する。
+
+    ビルド:  dotnet build -p:Ymm4Directory="C:\path\to\YukkuriMovieMaker_v4_Lite"
+    配置も:  dotnet build -p:Ymm4Directory=... -p:DeployToYmm4=true   （YMM4 終了中に実行）
+    Ymm4Directory は環境変数 YMM4_DIR でも指定できる。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>YMM4EmotionMakerKIT.Plugin</AssemblyName>
+    <RootNamespace>Ymm4EmotionMakerKit.Plugin</RootNamespace>
+    <Version>0.1.0</Version>
+    <Ymm4Directory Condition="'$(Ymm4Directory)' == ''">$(YMM4_DIR)</Ymm4Directory>
+    <!-- 開発用: ビルドしたリポジトリの場所を DLL に埋め込み、設定が空のときの既定に使う。 -->
+    <KitRepoRoot Condition="'$(KitRepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..'))</KitRepoRoot>
+    <PluginDeployDir>$(Ymm4Directory)\user\plugin\YMM4EmotionMakerKIT</PluginDeployDir>
+  </PropertyGroup>
+
+  <Target Name="CheckYmm4Directory" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(Ymm4Directory)' == '' Or !Exists('$(Ymm4Directory)\YukkuriMovieMaker.Plugin.dll')"
+           Text="YMM4 のフォルダを -p:Ymm4Directory=... または環境変数 YMM4_DIR で指定してください（YukkuriMovieMaker.Plugin.dll があるフォルダ）。" />
+  </Target>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>KitRepoRoot</_Parameter1>
+      <_Parameter2>$(KitRepoRoot)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- YMM4 本体同梱の DLL を参照するだけ（Private=false: 出力にコピーしない）。 -->
+    <Reference Include="YukkuriMovieMaker.Plugin" HintPath="$(Ymm4Directory)\YukkuriMovieMaker.Plugin.dll" Private="false" />
+    <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(Ymm4Directory)\Microsoft.Web.WebView2.Core.dll" Private="false" />
+    <Reference Include="Microsoft.Web.WebView2.Wpf" HintPath="$(Ymm4Directory)\Microsoft.Web.WebView2.Wpf.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="DeployToYmm4" AfterTargets="Build" Condition="'$(DeployToYmm4)' == 'true'">
+    <MakeDir Directories="$(PluginDeployDir)" />
+    <Copy SourceFiles="$(TargetPath);$(TargetDir)$(TargetName).pdb" DestinationFolder="$(PluginDeployDir)" SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="Deployed to $(PluginDeployDir)" />
+  </Target>
+</Project>
